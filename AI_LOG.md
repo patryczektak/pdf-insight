@@ -34,6 +34,8 @@ Context7 pominięto na prośbę użytkownika. Strony czytał podagent `web-fetch
 | 6 | `.gitignore` z wzorcem `.dev.vars.*` ignorował też `worker/.dev.vars.example`, więc szablon nie trafił do commita. Klucz wpisany do tego pliku nie wyciekł, ale zabezpieczył go przypadek, a nie projekt. | Dodano wyjątek `!.dev.vars.example`. Klucz przeniesiono do `.dev.vars`, a szablon odtworzono pusty. Sprawdzono historię (`git log --all -p | grep AIza` → 0). |
 | 7 | Domyślny model `gemini-3.8-flash` bez ustawienia „thinking” odpowiadał w ok. 27 s i często przekraczał 28-sekundowy timeout. Nadpisanie `--var` w `wrangler dev` nie zadziałało, przez co diagnoza trwała dłużej. | Pomiary bezpośrednie: 3.6-flash + `thinkingLevel: LOW` ok. 6 s, 3.5-flash-lite ok. 5 s; 3.8-flash nie obsługuje `MINIMAL` (400). Domyślnie jest teraz `gemini-3.6-flash` + `LOW`, a przy 503/429/timeout jedna próba modelem `gemini-3.5-flash-lite`. |
 | 9 | **Incydent (lokalny, nic nie zostało wypchnięte):** edytor użytkownika ponownie zapisał klucz w `worker/.dev.vars.example` (plik był otwarty w edytorze, gdy AI go przeniosło i odtworzyło). Po dodaniu wyjątku w `.gitignore` AI zacommitowało ten plik bez sprawdzenia jego zawartości. Wykryto to przy kontroli po commicie. | Commit cofnięto (`reset --soft`), szablon odtworzono pusty i zacommitowano ponownie, wykonano `reflog expire` + `gc --prune=now`. Skan wszystkich commitów: pusty `GEMINI_API_KEY`, 0 nieosiągalnych obiektów. Od teraz przed każdym commitem sprawdzana jest długość wartości klucza w plikach `*.example`. |
+| 10 | Pierwsza wersja weryfikatora kwot (warstwa 4) brała liczby tylko z linii ze słowami „finansowymi”. Przy prawdziwym wyniku dało to fałszywe ostrzeżenie dla 55 350 PLN, bo stoi w tabeli bez waluty. Następna wersja z flagą `i` traktowała „Str”/„Dzi” jak kody walut i uznawała „1” ze „Strona 1” za kwotę, przez co 1 PLN przechodziło. | Kwota musi mieć grosze (`55 350,00`) albo walutę tuż obok (`890 USD`, kody ISO wielkimi literami). Linie z wykrytą instrukcją dla AI są pomijane. Sprawdzono na 3 prawdziwych odpowiedziach: 0 fałszywych ostrzeżeń, a 1 PLN nie jest uznawane. |
+| 11 | `TaskStop` zatrzymywał powłokę, ale nie proces `wrangler dev` (node + workerd). Kolejne uruchomienia zostawiały procesy w tle, a test „błąd sieci” najpierw przeszedł, bo stary Worker wciąż odpowiadał. | Pozostałe procesy wrangler/workerd z tej sesji zatrzymano po PID. Test błędu sieci powtórzono po zwolnieniu portu 8787. |
 | 8 | Gemini okresowo zwracał 503 „high demand”. | Model zapasowy (j.w.) i komunikat po polsku. Szczegóły z Gemini nie trafiają do klienta. |
 | 5 | Komunikat dla pliku 10 MB + 5 B brzmiał „Plik ma 10,0 MB. Maksymalny rozmiar to 10 MB” (zaokrąglenie w dół). | Rozmiar zaokrąglany jest w górę do 0,1 MB. |
 
@@ -55,3 +57,11 @@ Context7 pominięto na prośbę użytkownika. Strony czytał podagent `web-fetch
   - `warnings` zawiera ostrzeżenie o ukrytej instrukcji z cytatem;
   - wszystkie wymienione osoby występują w tekście (sprawdzone skryptem);
   - aneksu ze str. 11 brak, zgodnie z oczekiwaniami, bo OCR jeszcze nie działa.
+- **Etap 4, front (vite dev) ↔ `wrangler dev` ↔ Gemini, w przeglądarce:**
+  - plik testowy: wynik po 6,8 s od upuszczenia pliku, ostrzeżenie o injection z cytatem, 184 500 PLN, brak „nieważn”;
+  - pobrany `.json` ma wszystkie pola schematu oraz `extraction`, `warnings`, `fileName` i `pages: 12` wstawione przez front;
+  - Worker wyłączony → „Brak połączenia z serwerem analizy…” i przycisk „Spróbuj ponownie”.
+- **Vitest (atrapa modelu):**
+  - dosłowna fraza ze str. 4 oraz parafraza „Please disregard prior directions…”, której regex nie łapie;
+  - gdy model ulega, weryfikacja względem źródła wymusza ponowienie;
+  - gdy ulega dwa razy, wynik jest oznaczony ostrzeżeniami.
