@@ -1,7 +1,75 @@
+import { useCallback, useState } from 'react'
+import { mockAnalyze } from './api/mock'
+import { Dropzone } from './components/Dropzone'
+import { ResultsView } from './components/ResultsView'
+import { ErrorPanel, LoadingPanel } from './components/StatusPanels'
+import { validatePdfFile } from './lib/fileValidation'
+import { extractPdf } from './lib/pdf'
+import { AnalysisError, analyzeExtracted } from './lib/pipeline'
+import type { Analysis } from './lib/schema'
+
+type State =
+  | { kind: 'idle' }
+  | { kind: 'loading'; label: string }
+  | { kind: 'error'; message: string; retryFile: File | null }
+  | { kind: 'done'; data: Analysis }
+
 export default function App() {
+  const [state, setState] = useState<State>({ kind: 'idle' })
+
+  const run = useCallback(async (file: File) => {
+    setState({ kind: 'loading', label: 'Sprawdzam plik…' })
+    const check = await validatePdfFile(file)
+    if (!check.ok) {
+      setState({ kind: 'error', message: check.message, retryFile: null })
+      return
+    }
+    try {
+      setState({ kind: 'loading', label: 'Odczytuję tekst z PDF…' })
+      const pdf = await extractPdf(await file.arrayBuffer())
+      setState({ kind: 'loading', label: 'Analizuję treść z pomocą AI…' })
+      const data = await analyzeExtracted(pdf, file.name, mockAnalyze)
+      setState({ kind: 'done', data })
+    } catch (e) {
+      const message =
+        e instanceof AnalysisError
+          ? e.message
+          : e instanceof Error && e.name === 'PasswordException'
+            ? 'Plik jest chroniony hasłem — nie można go odczytać.'
+            : 'Nie udało się przetworzyć pliku. Sprawdź połączenie i spróbuj ponownie.'
+      setState({ kind: 'error', message, retryFile: file })
+    }
+  }, [])
+
+  const reset = () => setState({ kind: 'idle' })
+
   return (
-    <main>
-      <h1>PDF Insight</h1>
-    </main>
+    <div className="app">
+      <header className="app__header">
+        <h1>PDF Insight</h1>
+        <p className="muted">Wgraj PDF — otrzymasz krótkie podsumowanie i dane w formacie JSON.</p>
+      </header>
+
+      <main>
+        {state.kind === 'idle' && (
+          <>
+            <Dropzone onFile={run} />
+            <p className="notice" role="note">
+              Treść pliku zostanie wysłana do zewnętrznego API AI (Google). Nie wgrywaj dokumentów
+              zawierających dane, których nie możesz udostępnić.
+            </p>
+          </>
+        )}
+        {state.kind === 'loading' && <LoadingPanel label={state.label} />}
+        {state.kind === 'error' && (
+          <ErrorPanel
+            message={state.message}
+            onRetry={state.retryFile ? () => state.retryFile && run(state.retryFile) : undefined}
+            onReset={reset}
+          />
+        )}
+        {state.kind === 'done' && <ResultsView data={state.data} onReset={reset} />}
+      </main>
+    </div>
   )
 }
