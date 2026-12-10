@@ -13,6 +13,16 @@ Dziennik prowadzony na bieżąco w trakcie pracy.
 2. Druga wersja zlecenia, w której doszła warstwowa obrona przed prompt injection. Pierwsza wersja nie uwzględniała ukrytej instrukcji na str. 4 pliku testowego, więc ten test dopisano później.
 3. Uwagi do etapu 2: sprawdzać kwoty względem tekstu **po** scaleniu z OCR. W teście Vitest użyć dosłownej frazy ze str. 4 oraz parafrazy bez słów z regexa.
 
+## Źródła dokumentacji (etap 3, 2026-12-10)
+
+Context7 pominięto na prośbę użytkownika. Strony czytał podagent `web-fetch`. Adresy ai.google.dev przekierowują (301) na aistudio.google.com.
+
+- **Model:** aistudio.google.com/docs/models + /docs/pricing. Wybrano `gemini-3.8-flash`: najnowszy stabilny model „Flash”, który w cenniku ma wejście i wyjście „Free of charge”. Uwaga: strona modeli nazywa go „previous-generation”, a cennik „most intelligent Flash”, czyli opisy są sprzeczne. Model ustawia się zmienną `GEMINI_MODEL`, więc można go zmienić bez zmian w kodzie.
+- **Endpoint i nagłówek:** aistudio.google.com/api-reference/generate-content. `POST /v1beta/models/{model}:generateContent`, klucz w nagłówku `x-goog-api-key` (nie w URL), pola `systemInstruction`, `contents`, `generationConfig`, `thinkingConfig.thinkingLevel`.
+- **Structured output:** `generationConfig.responseMimeType = "application/json"` + `responseJsonSchema`. Strona structured-output opisuje już nowe Interactions API (`response_format`). Pola dla generateContent wzięto z referencji API. Nieobsługiwane słowa kluczowe schematu (np. `minLength`) są po cichu pomijane, dlatego i tak walidujemy wynik Zodem.
+- **Rate limit:** developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/. Tablica `ratelimits` z polami `name`, `namespace_id` (string z liczbą), `simple.limit`, `simple.period` (tylko 10 lub 60 s). W kodzie `env.X.limit({ key })` → `{ success }`. Limit jest przybliżony i liczony per lokalizacja Cloudflare. Dokumentacja odradza IP jako klucz, ale aplikacja nie ma kont użytkowników, więc kluczem jest `CF-Connecting-IP` (zgodnie ze zleceniem). Ograniczenie opisano w README.
+- **Limity RPM/RPD darmowego tieru:** strona rate-limits nie podaje liczb dla modeli Flash. Do sprawdzenia w panelu AI Studio.
+
 ## Gdzie AI się pomyliło / co trzeba było poprawić
 
 | # | Problem | Jak poprawiono |

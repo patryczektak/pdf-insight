@@ -1,0 +1,204 @@
+import {
+  buildUserPrompt,
+  INJECTION_PATTERN,
+  INJECTION_WARNING,
+  makeToken,
+  RESPONSE_SCHEMA,
+  SYSTEM_INSTRUCTION,
+} from './prompt'
+
+export interface Env {
+  GEMINI_API_KEY: string
+  GEMINI_MODEL: string
+  ALLOWED_ORIGIN: string
+  RATE_LIMITER?: RateLimit
+}
+
+export const MAX_BODY_BYTES = 512 * 1024 // 512 KiB
+export const MAX_TEXT_CHARS = 200_000
+const GEMINI_TIMEOUT_MS = 28_000
+
+type Fetch = typeof fetch
+
+/** Odpowiedź błędu: stały kod + komunikat po polsku. Nigdy treść dokumentu ani szczegóły z Gemini. */
+function error(status: number, code: string, message: string, cors: HeadersInit): Response {
+  return json({ error: { code, message } }, status, cors)
+}
+
+function json(body: unknown, status: number, extra: HeadersInit = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8', ...extra },
+  })
+}
+
+function corsHeaders(origin: string): Record<string, string> {
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Max-Age': '86400',
+    Vary: 'Origin',
+  }
+}
+
+export async function handle(req: Request, env: Env, fetchImpl: Fetch = fetch): Promise<Response> {
+  const origin = req.headers.get('Origin')
+  // CORS: dokładnie jeden dozwolony origin; brak lub inny → 403.
+  if (!origin || origin !== env.ALLOWED_ORIGIN) {
+    return json(
+      { error: { code: 'FORBIDDEN_ORIGIN', message: 'Niedozwolone źródło żądania.' } },
+      403,
+    )
+  }
+  const cors = corsHeaders(origin)
+
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors })
+
+  const url = new URL(req.url)
+  if (url.pathname !== '/analyze') return error(404, 'NOT_FOUND', 'Nie znaleziono.', cors)
+  if (req.method !== 'POST')
+    return error(405, 'METHOD_NOT_ALLOWED', 'Dozwolona metoda: POST.', cors)
+
+  // Wczesne odrzucenie po nagłówku Content-Length (zanim czytamy body).
+  const declared = Number(req.headers.get('Content-Length') ?? '0')
+  if (declared > MAX_BODY_BYTES) return tooLarge(cors)
+
+  // Limit żądań na klienta (adres IP z nagłówka Cloudflare).
+  if (env.RATE_LIMITER) {
+    const ip = req.headers.get('CF-Connecting-IP') ?? 'unknown'
+    const { success } = await env.RATE_LIMITER.limit({ key: ip })
+    if (!success) {
+      return error(429, 'RATE_LIMITED', 'Zbyt wiele żądań. Odczekaj minutę i spróbuj ponownie.', {
+        ...cors,
+        'Retry-After': '60',
+      })
+    }
+  }
+
+  // Druga kontrola po faktycznym odczycie (Content-Length może być pominięty lub fałszywy).
+  const raw = await readLimited(req, MAX_BODY_BYTES)
+  if (raw === null) return tooLarge(cors)
+
+  let text: unknown
+  try {
+    text = (JSON.parse(raw) as { text?: unknown }).text
+  } catch {
+    return error(400, 'BAD_REQUEST', 'Niepoprawne żądanie.', cors)
+  }
+  if (typeof text !== 'string' || !text.trim()) {
+    return error(400, 'BAD_REQUEST', 'Brak tekstu do analizy.', cors)
+  }
+  if (text.length > MAX_TEXT_CHARS) {
+    return error(413, 'TEXT_TOO_LONG', 'Dokument zawiera zbyt dużo tekstu do analizy.', cors)
+  }
+  if (!env.GEMINI_API_KEY)
+    return error(500, 'MISCONFIGURED', 'Usługa jest chwilowo niedostępna.', cors)
+
+  const result = await callGemini(text, env, fetchImpl)
+  if (!result.ok) return error(result.status, result.code, result.message, cors)
+
+  // Warstwa heurystyczna po stronie serwera — niezależna od tego, co zgłosił model.
+  if (INJECTION_PATTERN.test(text)) {
+    const w = Array.isArray(result.data.warnings) ? (result.data.warnings as unknown[]) : []
+    if (!w.some((x) => typeof x === 'string' && x.startsWith(INJECTION_WARNING))) {
+      result.data.warnings = [INJECTION_WARNING, ...w]
+    }
+  }
+  return json({ result: result.data }, 200, cors)
+}
+
+function tooLarge(cors: HeadersInit): Response {
+  return error(413, 'PAYLOAD_TOO_LARGE', 'Żądanie jest zbyt duże.', cors)
+}
+
+/** Czyta body strumieniowo i przerywa po przekroczeniu limitu bajtów. */
+async function readLimited(req: Request, max: number): Promise<string | null> {
+  if (!req.body) return ''
+  const reader = req.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > max) {
+      await reader.cancel()
+      return null
+    }
+    chunks.push(value)
+  }
+  const all = new Uint8Array(size)
+  let off = 0
+  for (const c of chunks) {
+    all.set(c, off)
+    off += c.byteLength
+  }
+  return new TextDecoder().decode(all)
+}
+
+type GeminiResult =
+  | { ok: true; data: Record<string, unknown> }
+  | { ok: false; status: number; code: string; message: string }
+
+const UPSTREAM_FAIL = {
+  ok: false,
+  status: 502,
+  code: 'AI_ERROR',
+  message: 'Usługa AI zwróciła błąd. Spróbuj ponownie.',
+} as const
+
+async function callGemini(text: string, env: Env, fetchImpl: Fetch): Promise<GeminiResult> {
+  const token = makeToken()
+  const body = {
+    systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION.replaceAll('{token}', token) }] },
+    contents: [{ role: 'user', parts: [{ text: buildUserPrompt(text, token) }] }],
+    generationConfig: {
+      temperature: 0.1,
+      responseMimeType: 'application/json',
+      responseJsonSchema: RESPONSE_SCHEMA,
+      thinkingConfig: { thinkingLevel: 'LOW' },
+    },
+  }
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(env.GEMINI_MODEL)}:generateContent`
+
+  let res: Response
+  try {
+    res = await fetchImpl(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS),
+    })
+  } catch {
+    return {
+      ok: false,
+      status: 504,
+      code: 'AI_TIMEOUT',
+      message: 'Analiza trwała zbyt długo. Spróbuj ponownie.',
+    }
+  }
+
+  if (res.status === 429) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'AI_QUOTA',
+      message: 'Wyczerpano chwilowo limit darmowego API AI. Spróbuj za minutę.',
+    }
+  }
+  if (!res.ok) return UPSTREAM_FAIL
+
+  try {
+    const payload = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> }; finishReason?: string }>
+    }
+    const out = payload.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('')
+    if (!out) return UPSTREAM_FAIL
+    const data: unknown = JSON.parse(out)
+    if (typeof data !== 'object' || data === null || Array.isArray(data)) return UPSTREAM_FAIL
+    return { ok: true, data: data as Record<string, unknown> }
+  } catch {
+    return UPSTREAM_FAIL
+  }
+}

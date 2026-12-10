@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "pdf-insight-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": false },
+  "vars": {
+    "ALLOWED_ORIGIN": "https://patryczektak.github.io",
+    "GEMINI_MODEL": "gemini-3.8-flash",
+  },
+  // Limit żądań: 10 na 60 s na klienta (Cloudflare Rate Limiting binding).
+  "ratelimits": [
+    {
+      "name": "RATE_LIMITER",
+      "namespace_id": "1001",
+      "simple": { "limit": 10, "period": 60 },
+    },
+  ],
+}
