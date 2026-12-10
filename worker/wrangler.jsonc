@@ -6,9 +6,8 @@
   "observability": { "enabled": false },
   "vars": {
     "ALLOWED_ORIGIN": "https://patryczektak.github.io",
-    "GEMINI_MODEL": "gemini-3.6-flash",
-    "GEMINI_THINKING_LEVEL": "LOW",
-    "GEMINI_FALLBACK_MODEL": "gemini-3.5-flash-lite",
+    "GEMINI_MODEL": "gemini-3.5-flash-lite",
+    "GEMINI_FALLBACK_MODEL": "gemini-3.1-flash-lite",
   },
   // Limit żądań: 10 na 60 s na klienta (Cloudflare Rate Limiting binding).
   "ratelimits": [
