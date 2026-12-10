@@ -157,6 +157,26 @@ describe('Gemini', () => {
     expect(t).not.toContain(SECRET_DOC)
   })
 
+  it('503 modelu głównego → jedna próba modelem zapasowym', async () => {
+    let n = 0
+    const f = vi.fn<typeof fetch>(async () => {
+      n++
+      if (n === 1) return new Response('overloaded', { status: 503 })
+      return Response.json({
+        candidates: [{ content: { parts: [{ text: JSON.stringify(modelOutput) }] } }],
+      })
+    })
+    const r = await handle(req({ text: 'x' }), env({ GEMINI_FALLBACK_MODEL: 'lite' }), f)
+    expect(r.status).toBe(200)
+    expect(String(f.mock.calls[1][0])).toContain('/models/lite:generateContent')
+  })
+
+  it('błąd 400 (np. zły klucz) nie uruchamia modelu zapasowego', async () => {
+    const f = vi.fn<typeof fetch>(async () => new Response('bad', { status: 400 }))
+    await handle(req({ text: 'x' }), env({ GEMINI_FALLBACK_MODEL: 'lite' }), f)
+    expect(f).toHaveBeenCalledTimes(1)
+  })
+
   it('429 z Gemini → 503 z komunikatem po polsku', async () => {
     const f = vi.fn<typeof fetch>(async () => new Response('quota', { status: 429 }))
     const r = await handle(req({ text: 'x' }), env(), f)

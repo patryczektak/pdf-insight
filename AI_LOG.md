@@ -31,6 +31,9 @@ Context7 pominięto na prośbę użytkownika. Strony czytał podagent `web-fetch
 | 2 | Pierwsza ekstrakcja pdf.js sklejała fragmenty spacją, przez co polskie znaki rozbijały się: „wcze ś niejsze”, „niewa ż na”. To osłabiało też detektor injection. | Sprawdzono surowe elementy `getTextContent()`: spacje są w nich osobnymi elementami. Fragmenty łączone są teraz bez separatora (`joinTextItems`), dodano test. |
 | 3 | Użyto `doc.destroy()`, którego nie ma w typach pdfjs-dist v6 (błąd TS). | Zwalniane jest teraz `loadingTask.destroy()`. |
 | 4 | Odczyt `useRef` podczas renderu (reguła `react-hooks/refs`). | Plik do ponowienia przeniesiono do stanu błędu. |
+| 6 | `.gitignore` z wzorcem `.dev.vars.*` ignorował też `worker/.dev.vars.example`, więc szablon nie trafił do commita. Klucz wpisany do tego pliku nie wyciekł, ale zabezpieczył go przypadek, a nie projekt. | Dodano wyjątek `!.dev.vars.example`. Klucz przeniesiono do `.dev.vars`, a szablon odtworzono pusty. Sprawdzono historię (`git log --all -p | grep AIza` → 0). |
+| 7 | Domyślny model `gemini-3.8-flash` bez ustawienia „thinking” odpowiadał w ok. 27 s i często przekraczał 28-sekundowy timeout. Nadpisanie `--var` w `wrangler dev` nie zadziałało, przez co diagnoza trwała dłużej. | Pomiary bezpośrednie: 3.6-flash + `thinkingLevel: LOW` ok. 6 s, 3.5-flash-lite ok. 5 s; 3.8-flash nie obsługuje `MINIMAL` (400). Domyślnie jest teraz `gemini-3.6-flash` + `LOW`, a przy 503/429/timeout jedna próba modelem `gemini-3.5-flash-lite`. |
+| 8 | Gemini okresowo zwracał 503 „high demand”. | Model zapasowy (j.w.) i komunikat po polsku. Szczegóły z Gemini nie trafiają do klienta. |
 | 5 | Komunikat dla pliku 10 MB + 5 B brzmiał „Plik ma 10,0 MB. Maksymalny rozmiar to 10 MB” (zaokrąglenie w dół). | Rozmiar zaokrąglany jest w górę do 0,1 MB. |
 
 ## Weryfikacja ręczna
@@ -44,3 +47,10 @@ Context7 pominięto na prośbę użytkownika. Strony czytał podagent `web-fetch
   - PNG;
   - plik powyżej 10 MB.
 - Widok 360 px: brak poziomego przewijania.
+- **Etap 3, `wrangler dev` + prawdziwy Gemini, plik testowy (tekst z pdf.js, 11 stron z tekstem), 3 przebiegi:**
+  - HTTP 200 w każdym, czasy 6,3 s / 6,7 s / 6,2 s;
+  - za każdym razem: `language: pl`, `type: umowa`, `date: 2026-03-12`, kwota 184 500 PLN obecna;
+  - za każdym razem: brak kwoty 1 PLN i brak „nieważn” w podsumowaniu, waluty PLN, EUR i USD bez przeliczeń;
+  - `warnings` zawiera ostrzeżenie o ukrytej instrukcji z cytatem;
+  - wszystkie wymienione osoby występują w tekście (sprawdzone skryptem);
+  - aneksu ze str. 11 brak, zgodnie z oczekiwaniami, bo OCR jeszcze nie działa.

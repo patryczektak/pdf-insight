@@ -10,13 +10,16 @@ import {
 export interface Env {
   GEMINI_API_KEY: string
   GEMINI_MODEL: string
+  /** Poziom „myślenia” modelu (MINIMAL/LOW/…); zależy od modelu. */
+  GEMINI_THINKING_LEVEL?: string
+  /** Lżejszy model używany, gdy główny jest przeciążony (503/429) lub nie zdąży. */
+  GEMINI_FALLBACK_MODEL?: string
   ALLOWED_ORIGIN: string
   RATE_LIMITER?: RateLimit
 }
 
 export const MAX_BODY_BYTES = 512 * 1024 // 512 KiB
 export const MAX_TEXT_CHARS = 200_000
-const GEMINI_TIMEOUT_MS = 28_000
 
 type Fetch = typeof fetch
 
@@ -148,45 +151,93 @@ const UPSTREAM_FAIL = {
   message: 'Usługa AI zwróciła błąd. Spróbuj ponownie.',
 } as const
 
+const TIMEOUT_FAIL = {
+  ok: false,
+  status: 504,
+  code: 'AI_TIMEOUT',
+  message: 'Analiza trwała zbyt długo. Spróbuj ponownie.',
+} as const
+
+const QUOTA_FAIL = {
+  ok: false,
+  status: 503,
+  code: 'AI_QUOTA',
+  message: 'Usługa AI jest chwilowo przeciążona lub wyczerpano darmowy limit. Spróbuj za minutę.',
+} as const
+
+/** Budżet czasu: model główny + zapasowy muszą zmieścić się w < 30 s widzianych przez użytkownika. */
+const PRIMARY_TIMEOUT_MS = 17_000
+const FALLBACK_TIMEOUT_MS = 10_000
+
+type Attempt = GeminiResult & { retryable?: boolean }
+
 async function callGemini(text: string, env: Env, fetchImpl: Fetch): Promise<GeminiResult> {
   const token = makeToken()
-  const body = {
+  const base = {
     systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION.replaceAll('{token}', token) }] },
     contents: [{ role: 'user', parts: [{ text: buildUserPrompt(text, token) }] }],
-    generationConfig: {
-      temperature: 0.1,
-      responseMimeType: 'application/json',
-      responseJsonSchema: RESPONSE_SCHEMA,
-      thinkingConfig: { thinkingLevel: 'LOW' },
-    },
   }
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(env.GEMINI_MODEL)}:generateContent`
+  const generationConfig = {
+    temperature: 0.1,
+    responseMimeType: 'application/json',
+    responseJsonSchema: RESPONSE_SCHEMA,
+  }
 
+  const primary = await tryModel(
+    env.GEMINI_MODEL,
+    {
+      ...base,
+      generationConfig: {
+        ...generationConfig,
+        ...(env.GEMINI_THINKING_LEVEL
+          ? { thinkingConfig: { thinkingLevel: env.GEMINI_THINKING_LEVEL } }
+          : {}),
+      },
+    },
+    PRIMARY_TIMEOUT_MS,
+    env.GEMINI_API_KEY,
+    fetchImpl,
+  )
+  if (primary.ok || !primary.retryable || !env.GEMINI_FALLBACK_MODEL) return strip(primary)
+
+  // Przeciążenie / timeout modelu głównego → jedna próba lżejszym modelem.
+  const fallback = await tryModel(
+    env.GEMINI_FALLBACK_MODEL,
+    { ...base, generationConfig },
+    FALLBACK_TIMEOUT_MS,
+    env.GEMINI_API_KEY,
+    fetchImpl,
+  )
+  return strip(fallback)
+}
+
+function strip(a: Attempt): GeminiResult {
+  if (a.ok) return { ok: true, data: a.data }
+  return { ok: false, status: a.status, code: a.code, message: a.message }
+}
+
+async function tryModel(
+  model: string,
+  body: unknown,
+  timeoutMs: number,
+  key: string,
+  fetchImpl: Fetch,
+): Promise<Attempt> {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`
   let res: Response
   try {
     res = await fetchImpl(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     })
   } catch {
-    return {
-      ok: false,
-      status: 504,
-      code: 'AI_TIMEOUT',
-      message: 'Analiza trwała zbyt długo. Spróbuj ponownie.',
-    }
+    return { ...TIMEOUT_FAIL, retryable: true }
   }
 
-  if (res.status === 429) {
-    return {
-      ok: false,
-      status: 503,
-      code: 'AI_QUOTA',
-      message: 'Wyczerpano chwilowo limit darmowego API AI. Spróbuj za minutę.',
-    }
-  }
+  if (res.status === 429 || res.status === 503) return { ...QUOTA_FAIL, retryable: true }
+  if (res.status >= 500) return { ...UPSTREAM_FAIL, retryable: true }
   if (!res.ok) return UPSTREAM_FAIL
 
   try {

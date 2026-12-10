@@ -1,0 +1,3 @@
+# Skopiuj do .dev.vars (plik jest w .gitignore) i wpisz klucz z Google AI Studio.
+GEMINI_API_KEY=
+ALLOWED_ORIGIN=http://localhost:5173
