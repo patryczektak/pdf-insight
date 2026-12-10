@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { mockAnalyze } from './api/mock'
+import { ApiError, analyze, isMockApi } from './api/client'
 import { Dropzone } from './components/Dropzone'
 import { ResultsView } from './components/ResultsView'
 import { ErrorPanel, LoadingPanel } from './components/StatusPanels'
@@ -28,11 +28,11 @@ export default function App() {
       setState({ kind: 'loading', label: 'Odczytuję tekst z PDF…' })
       const pdf = await extractPdf(await file.arrayBuffer())
       setState({ kind: 'loading', label: 'Analizuję treść z pomocą AI…' })
-      const data = await analyzeExtracted(pdf, file.name, mockAnalyze)
+      const data = await analyzeExtracted(pdf, file.name, analyze)
       setState({ kind: 'done', data })
     } catch (e) {
       const message =
-        e instanceof AnalysisError
+        e instanceof AnalysisError || e instanceof ApiError
           ? e.message
           : e instanceof Error && e.name === 'PasswordException'
             ? 'Plik jest chroniony hasłem — nie można go odczytać.'
@@ -48,6 +48,11 @@ export default function App() {
       <header className="app__header">
         <h1>PDF Insight</h1>
         <p className="muted">Wgraj PDF — otrzymasz krótkie podsumowanie i dane w formacie JSON.</p>
+        {isMockApi && (
+          <p className="notice" role="note">
+            Tryb demonstracyjny: brak VITE_API_URL, wyniki pochodzą z atrapy API.
+          </p>
+        )}
       </header>
 
       <main>
