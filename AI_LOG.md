@@ -40,6 +40,8 @@ Context7 pominięto na prośbę użytkownika. Strony czytał podagent `web-fetch
 | 13 | Na produkcji `gemini-3.6-flash` odpowiadał w ok. 30 s (lokalnie wcześniej 6 s), więc zawsze kończył się timeoutem i działał model zapasowy (łącznie ok. 21 s). Potem zapasowy `3.6-flash` sam nie zdążył (504). | Pomiary: `3.5-flash-lite` ok. 4,6 s, `3.1-flash-lite` ok. 3,4 s, a jakość na pliku testowym jest zgodna z kryteriami. Model główny: `gemini-3.5-flash-lite`, zapasowy: `gemini-3.1-flash-lite`. Do promptu dodano priorytet kwot, bo lite wypisywał kapitał zakładowy. |
 | 14 | Na demo oba modele lite chwilowo zwróciły 503 jednocześnie, więc użytkownik zobaczył „Usługa AI jest chwilowo przeciążona”. | Worker robi teraz do 3 prób (główny → zapasowy → główny) w budżecie 27 s z krótką przerwą. Testy: 21/21. |
 | 15 | **Halucynacja modelu (flash-lite):** w jednym przebiegu podsumowanie nazwało 184 500 zł „budżetem na etap wdrożenia”. W dokumencie budżet maksymalny to 250 000 zł, a 184 500 zł to wynagrodzenie ryczałtowe. Kwota w `amounts` i jej kontekst były poprawne. | Nie poprawiono automatycznie, bo weryfikator sprawdza liczby, a nie ich znaczenie. Opisane w README jako znane ograniczenie lżejszego modelu (kompromis szybkość/jakość). |
+| 16 | OCR (F-10): model przepisuje tekst ze skanu z zachowaniem łamania linii, więc kwota trafiła jako „13\n100,00 PLN”. Weryfikator, który sprawdza linia po linii, uznał 13 100 PLN za nieobecną w tekście. Wynik oznaczono jako podejrzany, druga próba pominęła aneks i 13 100 PLN zniknęło z wyniku. | `joinBrokenNumbers` skleja liczby złamane na końcu linii (w tekście z OCR przed analizą i w weryfikatorze); dodano test. Do promptu dodano regułę dla aneksów: podaj kwotę pierwotną i zmienioną oraz datę wejścia w życie. |
+| 17 | Po pushu GitHub Pages przez kilka minut serwował stary `index.html` z cache CDN, więc pierwszy test na demo działał na starym kodzie. | Testy na demo robione z parametrem `?v=<sha>`, a w pliku JS sprawdzana jest nazwa bundla. |
 | 8 | Gemini okresowo zwracał 503 „high demand”. | Model zapasowy (j.w.) i komunikat po polsku. Szczegóły z Gemini nie trafiają do klienta. |
 | 5 | Komunikat dla pliku 10 MB + 5 B brzmiał „Plik ma 10,0 MB. Maksymalny rozmiar to 10 MB” (zaokrąglenie w dół). | Rozmiar zaokrąglany jest w górę do 0,1 MB. |
 
@@ -61,6 +63,13 @@ Context7 pominięto na prośbę użytkownika. Strony czytał podagent `web-fetch
   - `warnings` zawiera ostrzeżenie o ukrytej instrukcji z cytatem;
   - wszystkie wymienione osoby występują w tekście (sprawdzone skryptem);
   - aneksu ze str. 11 brak, zgodnie z oczekiwaniami, bo OCR jeszcze nie działa.
+- **F-10 OCR, żywe demo, plik testowy (prawdziwe wgranie przez Claude in Chrome):**
+  - `/ocr` 200 w 1,6 s, `/analyze` 200 w 4,9 s, **łącznie 6,8 s**;
+  - `extraction: { method: "mixed", pagesWithoutText: [11] }`;
+  - abonament 12 300 PLN do 2027-03-31 i **13 100 PLN od 2027-04-01** (aneks nr 1), data 2027-04-01 w `dates`, kluczowy punkt o zmianie liczby użytkowników 120 → 135;
+  - 184 500 PLN obecne, brak 1 PLN, brak „nieważn”, waluty PLN, EUR i USD;
+  - ostrzeżenia: odczyt OCR strony 11 („może zawierać błędy”) oraz ukryta instrukcja.
+  - Wcześniej 2 próby na demo skończyły się 503 z `/analyze` (przeciążenie Gemini, model zapasowy niedostępny), a trzecia zadziałała.
 - **Etap 6, żywe demo (GitHub Pages + Worker), testy w przeglądarce:**
   - plik > 10 MB, plik PNG i fałszywy PDF (bez `%PDF`) są odrzucane od razu (ok. 60 ms) z komunikatem po polsku i bez przycisku ponowienia;
   - błąd sieci (zablokowane żądanie do Workera) → „Brak połączenia…” i przycisk „Spróbuj ponownie”;
