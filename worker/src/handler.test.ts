@@ -103,6 +103,9 @@ describe('limity', () => {
     const r = await handle(req({ text: 'x' }), env({ RATE_LIMITER: limiter }), geminiOk())
     expect(r.status).toBe(429)
     expect(r.headers.get('Access-Control-Allow-Origin')).toBe(ORIGIN)
+    expect(r.headers.get('Retry-After')).toBe('60')
+    const e = ((await r.json()) as { error: { code: string; retryAfterSec: number } }).error
+    expect(e).toEqual(expect.objectContaining({ code: 'RATE_LIMITED', retryAfterSec: 60 }))
   })
   it('400 dla niepoprawnego JSON i pustego tekstu', async () => {
     expect((await handle(req('{nie-json'), env(), geminiOk())).status).toBe(400)
@@ -157,52 +160,124 @@ describe('Gemini', () => {
     expect(t).not.toContain(SECRET_DOC)
   })
 
-  it('503 modelu głównego → jedna próba modelem zapasowym', async () => {
+  const ok = () =>
+    Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(modelOutput) }] } }] })
+  const q429 = (details: unknown[], code: unknown = 429) =>
+    Response.json(
+      { error: { code, status: 'RESOURCE_EXHAUSTED', message: 'raw', details } },
+      { status: 429 },
+    )
+  const quota = (quotaId: string) => ({
+    '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+    violations: [
+      {
+        quotaMetric: 'generativelanguage.googleapis.com/generate_content_free_tier_requests',
+        quotaId,
+      },
+    ],
+  })
+  const retryInfo = (d: string) => ({
+    '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+    retryDelay: d,
+  })
+  const sleep = () => vi.fn<(ms: number) => Promise<void>>(async () => {})
+  const seq = (...rs: Array<() => Response>) => {
     let n = 0
-    const f = vi.fn<typeof fetch>(async () => {
-      n++
-      if (n === 1) return new Response('overloaded', { status: 503 })
-      return Response.json({
-        candidates: [{ content: { parts: [{ text: JSON.stringify(modelOutput) }] } }],
-      })
-    })
-    const r = await handle(req({ text: 'x' }), env({ GEMINI_FALLBACK_MODEL: 'lite' }), f)
+    return vi.fn<typeof fetch>(async () => rs[Math.min(n++, rs.length - 1)]())
+  }
+  const errOf = async (r: Response) =>
+    ((await r.json()) as { error: { code: string; retryAfterSec?: number } }).error
+
+  it('503 → jedna ponowna próba (modelem zapasowym) po 2 s → wynik', async () => {
+    const f = seq(() => new Response('overloaded', { status: 503 }), ok)
+    const s = sleep()
+    const r = await handle(req({ text: 'x' }), env({ GEMINI_FALLBACK_MODEL: 'lite' }), f, s)
     expect(r.status).toBe(200)
+    expect(f).toHaveBeenCalledTimes(2)
+    expect(s).toHaveBeenCalledWith(2000)
     expect(String(f.mock.calls[1][0])).toContain('/models/lite:generateContent')
   })
 
-  it('oba modele przeciążone → trzecia próba modelem głównym', async () => {
-    let n = 0
-    const f = vi.fn<typeof fetch>(async () => {
-      n++
-      if (n < 3) return new Response('overloaded', { status: 503 })
-      return Response.json({
-        candidates: [{ content: { parts: [{ text: JSON.stringify(modelOutput) }] } }],
-      })
-    })
-    const r = await handle(req({ text: 'x' }), env({ GEMINI_FALLBACK_MODEL: 'lite' }), f)
-    expect(r.status).toBe(200)
-    expect(f).toHaveBeenCalledTimes(3)
-    expect(String(f.mock.calls[2][0])).toContain('/models/gemini-test:generateContent')
-  })
-
-  it('stałe przeciążenie → 503 po maks. 3 próbach', async () => {
-    const f = vi.fn<typeof fetch>(async () => new Response('overloaded', { status: 503 }))
-    const r = await handle(req({ text: 'x' }), env({ GEMINI_FALLBACK_MODEL: 'lite' }), f)
+  it('stałe 503 → dokładnie 2 wywołania, UPSTREAM_OVERLOADED (503)', async () => {
+    const f = seq(() => new Response('overloaded', { status: 503 }))
+    const r = await handle(req({ text: SECRET_DOC }), env(), f, sleep())
+    expect(f).toHaveBeenCalledTimes(2)
     expect(r.status).toBe(503)
-    expect(f).toHaveBeenCalledTimes(3)
+    const t = await r.text()
+    expect(JSON.parse(t).error.code).toBe('UPSTREAM_OVERLOADED')
+    expect(t).not.toContain('overloaded')
+    expect(t).not.toContain(SECRET_DOC)
   })
 
-  it('błąd 400 (np. zły klucz) nie uruchamia modelu zapasowego', async () => {
-    const f = vi.fn<typeof fetch>(async () => new Response('bad', { status: 400 }))
-    await handle(req({ text: 'x' }), env({ GEMINI_FALLBACK_MODEL: 'lite' }), f)
+  it('429 minutowy z RetryInfo ≤ 5 s → retry po retryDelay; stały → QUOTA_RATE z retryAfterSec', async () => {
+    const f = seq(() =>
+      q429([quota('GenerateRequestsPerMinutePerProjectPerModel-FreeTier'), retryInfo('3.2s')]),
+    )
+    const s = sleep()
+    const r = await handle(req({ text: 'x' }), env(), f, s)
+    expect(s).toHaveBeenCalledWith(3200)
+    expect(f).toHaveBeenCalledTimes(2)
+    expect(r.status).toBe(429)
+    expect(r.headers.get('Retry-After')).toBe('4')
+    expect(await errOf(r)).toEqual(
+      expect.objectContaining({ code: 'QUOTA_RATE', retryAfterSec: 4 }),
+    )
+  })
+
+  it('429 minutowy z retryDelay > 5 s → bez retry, QUOTA_RATE', async () => {
+    const f = seq(() =>
+      q429([quota('GenerateRequestsPerMinutePerProjectPerModel-FreeTier'), retryInfo('41s')]),
+    )
+    const r = await handle(req({ text: 'x' }), env(), f, sleep())
     expect(f).toHaveBeenCalledTimes(1)
+    expect(await errOf(r)).toEqual(
+      expect.objectContaining({ code: 'QUOTA_RATE', retryAfterSec: 41 }),
+    )
   })
 
-  it('429 z Gemini → 503 z komunikatem po polsku', async () => {
-    const f = vi.fn<typeof fetch>(async () => new Response('quota', { status: 429 }))
-    const r = await handle(req({ text: 'x' }), env(), f)
-    expect(r.status).toBe(503)
+  it('429 minutowy, potem sukces → wynik', async () => {
+    const f = seq(() => q429([quota('GenerateRequestsPerMinutePerProjectPerModel-FreeTier')]), ok)
+    expect((await handle(req({ text: 'x' }), env(), f, sleep())).status).toBe(200)
+  })
+
+  it('429 dzienny → QUOTA_DAILY bez retry (także z RetryInfo)', async () => {
+    const f = seq(() =>
+      q429([quota('GenerateRequestsPerDayPerProjectPerModel-FreeTier'), retryInfo('2s')]),
+    )
+    const r = await handle(req({ text: 'x' }), env({ GEMINI_FALLBACK_MODEL: 'lite' }), f, sleep())
+    expect(f).toHaveBeenCalledTimes(1)
+    expect(r.status).toBe(429)
+    expect((await errOf(r)).code).toBe('QUOTA_DAILY')
+  })
+
+  it('429 w formacie z dokumentacji api-errors: quota_exceeded / rate_limit_exceeded', async () => {
+    const daily = seq(() => q429([], 'quota_exceeded'))
+    expect((await errOf(await handle(req({ text: 'x' }), env(), daily, sleep()))).code).toBe(
+      'QUOTA_DAILY',
+    )
+    const rate = seq(() => q429([], 'rate_limit_exceeded'))
+    expect((await errOf(await handle(req({ text: 'x' }), env(), rate, sleep()))).code).toBe(
+      'QUOTA_RATE',
+    )
+  })
+
+  it('nierozpoznany 429 (bez szczegółów / nie-JSON) → QUOTA_UNKNOWN bez retry, bez treści z Gemini', async () => {
+    for (const make of [() => q429([]), () => new Response('quota', { status: 429 })]) {
+      const f = seq(make)
+      const r = await handle(req({ text: 'x' }), env(), f, sleep())
+      expect(f).toHaveBeenCalledTimes(1)
+      expect(r.status).toBe(429)
+      const t = await r.text()
+      expect(JSON.parse(t).error.code).toBe('QUOTA_UNKNOWN')
+      expect(t).not.toContain('raw')
+      expect(t).not.toContain('RESOURCE_EXHAUSTED')
+    }
+  })
+
+  it('błąd 400 (np. zły klucz) nie uruchamia ponownej próby', async () => {
+    const f = vi.fn<typeof fetch>(async () => new Response('bad', { status: 400 }))
+    await handle(req({ text: 'x' }), env({ GEMINI_FALLBACK_MODEL: 'lite' }), f, sleep())
+    expect(f).toHaveBeenCalledTimes(1)
   })
 
   it('niepoprawny JSON od modelu → 502', async () => {
@@ -216,7 +291,8 @@ describe('Gemini', () => {
     const f = vi.fn<typeof fetch>(async () => {
       throw new Error('network')
     })
-    expect((await handle(req({ text: 'x' }), env(), f)).status).toBe(504)
+    expect((await handle(req({ text: 'x' }), env(), f, sleep())).status).toBe(504)
+    expect(f).toHaveBeenCalledTimes(2)
   })
 })
 

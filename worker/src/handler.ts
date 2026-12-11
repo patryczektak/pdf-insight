@@ -22,13 +22,29 @@ export interface Env {
 export const MAX_BODY_BYTES = 512 * 1024 // 512 KiB — /analyze (tekst)
 export const MAX_OCR_BODY_BYTES = 4 * 1024 * 1024 // 4 MiB — /ocr (jedna strona jako JPEG base64)
 export const MAX_TEXT_CHARS = 200_000
+/** Okres limitu na IP — zgodny z `ratelimits[].simple.period` w wrangler.jsonc. */
+const RATE_LIMIT_PERIOD_SEC = 60
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
 
 type Fetch = typeof fetch
 
 /** Odpowiedź błędu: stały kod + komunikat po polsku. Nigdy treść dokumentu ani szczegóły z Gemini. */
-function error(status: number, code: string, message: string, cors: HeadersInit): Response {
-  return json({ error: { code, message } }, status, cors)
+function error(
+  status: number,
+  code: string,
+  message: string,
+  cors: HeadersInit,
+  retryAfterSec?: number,
+): Response {
+  if (retryAfterSec === undefined) return json({ error: { code, message } }, status, cors)
+  return json({ error: { code, message, retryAfterSec } }, status, {
+    ...cors,
+    'Retry-After': String(retryAfterSec),
+  })
+}
+
+function fail(r: Fail, cors: HeadersInit): Response {
+  return error(r.status, r.code, r.message, cors, r.retryAfterSec)
 }
 
 function json(body: unknown, status: number, extra: HeadersInit = {}): Response {
@@ -48,7 +64,12 @@ function corsHeaders(origin: string): Record<string, string> {
   }
 }
 
-export async function handle(req: Request, env: Env, fetchImpl: Fetch = fetch): Promise<Response> {
+export async function handle(
+  req: Request,
+  env: Env,
+  fetchImpl: Fetch = fetch,
+  sleep: Sleep = realSleep,
+): Promise<Response> {
   const origin = req.headers.get('Origin')
   // CORS: dokładnie jeden dozwolony origin; brak lub inny → 403.
   if (!origin || origin !== env.ALLOWED_ORIGIN) {
@@ -77,10 +98,13 @@ export async function handle(req: Request, env: Env, fetchImpl: Fetch = fetch): 
     const ip = req.headers.get('CF-Connecting-IP') ?? 'unknown'
     const { success } = await env.RATE_LIMITER.limit({ key: ip })
     if (!success) {
-      return error(429, 'RATE_LIMITED', 'Zbyt wiele żądań. Odczekaj minutę i spróbuj ponownie.', {
-        ...cors,
-        'Retry-After': '60',
-      })
+      return error(
+        429,
+        'RATE_LIMITED',
+        'Zbyt wiele zapytań z Twojego adresu. Spróbuj ponownie za 60 s.',
+        cors,
+        RATE_LIMIT_PERIOD_SEC,
+      )
     }
   }
 
@@ -99,7 +123,9 @@ export async function handle(req: Request, env: Env, fetchImpl: Fetch = fetch): 
   if (!env.GEMINI_API_KEY)
     return error(500, 'MISCONFIGURED', 'Usługa jest chwilowo niedostępna.', cors)
 
-  return route === 'ocr' ? ocr(body, env, fetchImpl, cors) : analyze(body, env, fetchImpl, cors)
+  return route === 'ocr'
+    ? ocr(body, env, fetchImpl, cors, sleep)
+    : analyze(body, env, fetchImpl, cors, sleep)
 }
 
 async function analyze(
@@ -107,6 +133,7 @@ async function analyze(
   env: Env,
   fetchImpl: Fetch,
   cors: HeadersInit,
+  sleep: Sleep,
 ): Promise<Response> {
   const text = body.text
   if (typeof text !== 'string' || !text.trim()) {
@@ -140,8 +167,9 @@ async function analyze(
     'json',
     env,
     fetchImpl,
+    sleep,
   )
-  if (!result.ok) return error(result.status, result.code, result.message, cors)
+  if (!result.ok) return fail(result, cors)
 
   // Warstwa heurystyczna po stronie serwera — niezależna od tego, co zgłosił model.
   if (INJECTION_PATTERN.test(text)) {
@@ -159,6 +187,7 @@ async function ocr(
   env: Env,
   fetchImpl: Fetch,
   cors: HeadersInit,
+  sleep: Sleep,
 ): Promise<Response> {
   const image = body.image
   if (typeof image !== 'string' || image.length < 100 || !BASE64.test(image)) {
@@ -177,8 +206,8 @@ async function ocr(
     ],
     generationConfig: { temperature: 0, responseMimeType: 'text/plain' },
   }
-  const result = await callGemini(req, req, 'text', env, fetchImpl)
-  if (!result.ok) return error(result.status, result.code, result.message, cors)
+  const result = await callGemini(req, req, 'text', env, fetchImpl, sleep)
+  if (!result.ok) return fail(result, cors)
   return json({ text: result.data.text }, 200, cors)
 }
 
@@ -213,76 +242,153 @@ async function readLimited(req: Request, max: number): Promise<string | null> {
 
 type GeminiResult =
   | { ok: true; data: Record<string, unknown> }
-  | { ok: false; status: number; code: string; message: string }
+  | { ok: false; status: number; code: string; message: string; retryAfterSec?: number }
 
-const UPSTREAM_FAIL = {
+type Fail = Extract<GeminiResult, { ok: false }>
+
+const UPSTREAM_FAIL: Fail = {
   ok: false,
   status: 502,
   code: 'AI_ERROR',
   message: 'Usługa AI zwróciła błąd. Spróbuj ponownie.',
-} as const
-
-const TIMEOUT_FAIL = {
+}
+const TIMEOUT_FAIL: Fail = {
   ok: false,
   status: 504,
   code: 'AI_TIMEOUT',
   message: 'Analiza trwała zbyt długo. Spróbuj ponownie.',
-} as const
-
-const QUOTA_FAIL = {
+}
+const OVERLOADED: Fail = {
   ok: false,
   status: 503,
-  code: 'AI_QUOTA',
-  message: 'Usługa AI jest chwilowo przeciążona lub wyczerpano darmowy limit. Spróbuj za minutę.',
-} as const
+  code: 'UPSTREAM_OVERLOADED',
+  message: 'Usługa AI jest chwilowo przeciążona. Spróbuj ponownie za kilkanaście sekund.',
+}
+const QUOTA_RATE: Fail = {
+  ok: false,
+  status: 429,
+  code: 'QUOTA_RATE',
+  message: 'Przekroczono limit zapytań na minutę. Spróbuj ponownie za ok. minutę.',
+}
+const QUOTA_DAILY: Fail = {
+  ok: false,
+  status: 429,
+  code: 'QUOTA_DAILY',
+  message: 'Dzisiejszy darmowy limit zapytań tego dema został wykorzystany. Wróć jutro.',
+}
+const QUOTA_UNKNOWN: Fail = {
+  ok: false,
+  status: 429,
+  code: 'QUOTA_UNKNOWN',
+  message:
+    'Osiągnięto limit zapytań darmowego API (minutowy lub dzienny). Spróbuj za chwilę, a jeśli problem się powtarza — wróć jutro.',
+}
 
 /** Budżet czasu całej analizy po stronie Workera — użytkownik ma zobaczyć wynik w < 30 s. */
 const TOTAL_BUDGET_MS = 27_000
-const PRIMARY_TIMEOUT_MS = 17_000
+const FIRST_TIMEOUT_MS = 17_000
 const MIN_ATTEMPT_MS = 4_000
-const RETRY_PAUSE_MS = 800
+export const DEFAULT_RETRY_DELAY_MS = 2_000
+export const MAX_RETRY_DELAY_MS = 5_000
 
-type Attempt = GeminiResult & { retryable?: boolean }
+export type Sleep = (ms: number) => Promise<void>
+const realSleep: Sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+/** Wynik próby: porażka może nieść decyzję o jednej ponownej próbie i opóźnienie z RetryInfo. */
+type Attempt = GeminiResult & { retryable?: boolean; retryDelayMs?: number }
+
+/**
+ * Jedna próba + najwyżej JEDNA automatyczna ponowna próba (bez pętli) przy 503 / 429 minutowym /
+ * 5xx / timeoucie. Ponowna próba idzie do modelu zapasowego, jeśli jest skonfigurowany
+ * (przeciążenie dotyczy zwykle konkretnego modelu).
+ */
 async function callGemini(
   primaryBody: unknown,
   fallbackBody: unknown,
   mode: 'json' | 'text',
   env: Env,
   fetchImpl: Fetch,
+  sleep: Sleep,
 ): Promise<GeminiResult> {
-  // Kolejność prób przy przeciążeniu (503/429/5xx/timeout): główny → zapasowy → główny.
-  // Przeciążenie zwykle zwraca błąd natychmiast, więc kolejne próby mieszczą się w budżecie.
-  const plan: Array<{ model: string; body: unknown; cap: number }> = [
-    { model: env.GEMINI_MODEL, body: primaryBody, cap: PRIMARY_TIMEOUT_MS },
-  ]
-  if (env.GEMINI_FALLBACK_MODEL) {
-    plan.push({ model: env.GEMINI_FALLBACK_MODEL, body: fallbackBody, cap: 10_000 })
-  }
-  plan.push({ model: env.GEMINI_MODEL, body: primaryBody, cap: 10_000 })
-
   const deadline = Date.now() + TOTAL_BUDGET_MS
-  let last: Attempt = TIMEOUT_FAIL
-  for (const [i, step] of plan.entries()) {
-    const remaining = deadline - Date.now()
-    if (remaining < MIN_ATTEMPT_MS) break
-    if (i > 0) await new Promise((r) => setTimeout(r, RETRY_PAUSE_MS))
-    last = await tryModel(
-      step.model,
-      step.body,
-      Math.min(step.cap, remaining),
-      mode,
-      env.GEMINI_API_KEY,
-      fetchImpl,
-    )
-    if (last.ok || !last.retryable) break
+  const first = await tryModel(
+    env.GEMINI_MODEL,
+    primaryBody,
+    FIRST_TIMEOUT_MS,
+    mode,
+    env.GEMINI_API_KEY,
+    fetchImpl,
+  )
+  if (first.ok || !first.retryable) return strip(first)
+
+  const delay = first.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS
+  if (delay > MAX_RETRY_DELAY_MS || deadline - Date.now() - delay < MIN_ATTEMPT_MS) {
+    return strip(first)
   }
-  return strip(last)
+  await sleep(delay)
+  const fallback = env.GEMINI_FALLBACK_MODEL
+  const second = await tryModel(
+    fallback ?? env.GEMINI_MODEL,
+    fallback ? fallbackBody : primaryBody,
+    deadline - Date.now(),
+    mode,
+    env.GEMINI_API_KEY,
+    fetchImpl,
+  )
+  return strip(second)
 }
 
 function strip(a: Attempt): GeminiResult {
   if (a.ok) return { ok: true, data: a.data }
-  return { ok: false, status: a.status, code: a.code, message: a.message }
+  const out: Fail = { ok: false, status: a.status, code: a.code, message: a.message }
+  if (a.retryAfterSec !== undefined) out.retryAfterSec = a.retryAfterSec
+  return out
+}
+
+/** „17s” / „1.5s” (google.protobuf.Duration w JSON) → ms. */
+function parseDuration(v: unknown): number | undefined {
+  if (typeof v !== 'string') return undefined
+  const m = /^(\d+(?:\.\d+)?)s$/.exec(v.trim())
+  return m ? Math.round(Number(m[1]) * 1000) : undefined
+}
+
+/**
+ * Klasyfikacja 429 z Gemini. Obsługiwane dwa formaty:
+ *  1) google.rpc (generateContent): error.details[] z `@type` …QuotaFailure (violations[].quotaId,
+ *     np. „GenerateRequestsPerDayPerProjectPerModel-FreeTier” / „…PerMinute…”) i …RetryInfo (retryDelay „17s”);
+ *  2) dokumentacja api-errors: error.code „rate_limit_exceeded” (minutowy) / „quota_exceeded” (dzienny).
+ * Gdy nie da się rozstrzygnąć — QUOTA_UNKNOWN (bez zgadywania). Treść błędu nie jest zwracana ani logowana.
+ */
+export function classify429(body: unknown): Attempt {
+  const err = (body as { error?: Record<string, unknown> } | null)?.error
+  const details = Array.isArray(err?.details) ? (err.details as Record<string, unknown>[]) : []
+  let retryDelayMs: number | undefined
+  const quotaIds: string[] = []
+  for (const d of details) {
+    const type = String(d['@type'] ?? '')
+    if (type.endsWith('RetryInfo')) retryDelayMs = parseDuration(d.retryDelay)
+    if (type.endsWith('QuotaFailure') && Array.isArray(d.violations)) {
+      for (const v of d.violations as Record<string, unknown>[]) {
+        quotaIds.push(`${String(v.quotaId ?? '')} ${String(v.quotaMetric ?? '')}`)
+      }
+    }
+  }
+  const code = typeof err?.code === 'string' ? err.code : ''
+  const daily = quotaIds.some((q) => /PerDay/i.test(q)) || code === 'quota_exceeded'
+  const perMinute =
+    quotaIds.some((q) => /PerMinute|PerSecond/i.test(q)) ||
+    code === 'rate_limit_exceeded' ||
+    code === 'too_many_requests'
+  const retryAfterSec = retryDelayMs !== undefined ? Math.ceil(retryDelayMs / 1000) : undefined
+  if (daily) return { ...QUOTA_DAILY }
+  if (perMinute) {
+    return {
+      ...QUOTA_RATE,
+      retryable: true,
+      ...(retryDelayMs !== undefined ? { retryDelayMs, retryAfterSec } : {}),
+    }
+  }
+  return { ...QUOTA_UNKNOWN, ...(retryAfterSec !== undefined ? { retryAfterSec } : {}) }
 }
 
 async function tryModel(
@@ -306,7 +412,16 @@ async function tryModel(
     return { ...TIMEOUT_FAIL, retryable: true }
   }
 
-  if (res.status === 429 || res.status === 503) return { ...QUOTA_FAIL, retryable: true }
+  if (res.status === 429) {
+    let errBody: unknown = null
+    try {
+      errBody = await res.json()
+    } catch {
+      // brak JSON → QUOTA_UNKNOWN
+    }
+    return classify429(errBody)
+  }
+  if (res.status === 503) return { ...OVERLOADED, retryable: true }
   if (res.status >= 500) return { ...UPSTREAM_FAIL, retryable: true }
   if (!res.ok) return UPSTREAM_FAIL
 

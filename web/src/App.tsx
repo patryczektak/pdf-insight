@@ -5,6 +5,7 @@ import { HistoryList } from './components/HistoryList'
 import { ResultsView } from './components/ResultsView'
 import { ErrorPanel, LoadingPanel } from './components/StatusPanels'
 import { validatePdfFile } from './lib/fileValidation'
+import { errorView, type ErrorView } from './lib/errorView'
 import { addToHistory, clearHistory, loadHistory, type HistoryEntry } from './lib/history'
 import { extractPdf } from './lib/pdf'
 import { AnalysisError, analyzeExtracted } from './lib/pipeline'
@@ -13,7 +14,7 @@ import type { Analysis } from './lib/schema'
 type State =
   | { kind: 'idle' }
   | { kind: 'loading'; label: string }
-  | { kind: 'error'; message: string; retryFile: File | null }
+  | { kind: 'error'; view: ErrorView; retryFile: File | null }
   | { kind: 'done'; data: Analysis }
 
 export default function App() {
@@ -24,7 +25,11 @@ export default function App() {
     setState({ kind: 'loading', label: 'Sprawdzam plik…' })
     const check = await validatePdfFile(file)
     if (!check.ok) {
-      setState({ kind: 'error', message: check.message, retryFile: null })
+      setState({
+        kind: 'error',
+        view: errorView(undefined, check.message, { hasFile: false }),
+        retryFile: null,
+      })
       return
     }
     try {
@@ -43,7 +48,15 @@ export default function App() {
           : e instanceof Error && e.name === 'PasswordException'
             ? 'Plik jest chroniony hasłem — nie można go odczytać.'
             : 'Nie udało się przetworzyć pliku. Sprawdź połączenie i spróbuj ponownie.'
-      setState({ kind: 'error', message, retryFile: file })
+      const apiErr = e instanceof ApiError ? e : undefined
+      setState({
+        kind: 'error',
+        view: errorView(apiErr?.code, message, {
+          retryAfterSec: apiErr?.retryAfterSec,
+          hasFile: true,
+        }),
+        retryFile: file,
+      })
     }
   }, [])
 
@@ -82,7 +95,8 @@ export default function App() {
         {state.kind === 'loading' && <LoadingPanel label={state.label} />}
         {state.kind === 'error' && (
           <ErrorPanel
-            message={state.message}
+            key={state.retryFile?.name ?? 'err'}
+            view={state.view}
             onRetry={state.retryFile ? () => state.retryFile && run(state.retryFile) : undefined}
             onReset={reset}
           />

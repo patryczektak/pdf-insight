@@ -4,10 +4,16 @@ import type { AnalyzeFn, Api, OcrFn } from './types'
 /** Błąd komunikacji z API — komunikat zawsze po polsku, gotowy do pokazania użytkownikowi. */
 export class ApiError extends Error {
   readonly status: number
-  constructor(message: string, status: number) {
+  /** Stały kod z Workera (np. QUOTA_DAILY), jeśli podany. */
+  readonly code?: string
+  /** Po ilu sekundach warto ponowić (z Workera / nagłówka Retry-After). */
+  readonly retryAfterSec?: number
+  constructor(message: string, status: number, code?: string, retryAfterSec?: number) {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.code = code
+    this.retryAfterSec = retryAfterSec
   }
 }
 
@@ -39,10 +45,14 @@ async function postJson(url: string, payload: unknown, signal?: AbortSignal): Pr
     // brak lub niepoprawny JSON — obsłużone niżej
   }
   if (!res.ok) {
-    const msg = (body as { error?: { message?: unknown } } | null)?.error?.message
+    const err = (body as { error?: Record<string, unknown> } | null)?.error
+    const msg = err?.message
+    const retry = Number(err?.retryAfterSec ?? res.headers.get('Retry-After'))
     throw new ApiError(
       typeof msg === 'string' ? msg : `Serwer analizy zwrócił błąd (${res.status}).`,
       res.status,
+      typeof err?.code === 'string' ? err.code : undefined,
+      Number.isFinite(retry) && retry > 0 ? Math.min(Math.ceil(retry), 3600) : undefined,
     )
   }
   if (typeof body !== 'object' || body === null) {

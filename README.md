@@ -58,7 +58,7 @@ worker/       Cloudflare Worker: src/handler.ts (routing, CORS, limity, Gemini),
 - **Worker jako pośrednik (proxy).** GitHub Pages hostuje tylko pliki statyczne, a klucz API nie może trafić do frontu. Klucz jest wyłącznie sekretem Workera (`GEMINI_API_KEY`). Worker pilnuje też CORS, limitów i ukrywa szczegóły błędów Gemini.
 - **Zod po stronie frontu.** Model może zwrócić JSON niezgodny ze schematem, a Gemini po cichu ignoruje część ograniczeń schematu. Jeden schemat (`web/src/lib/schema.ts`) sprawdza daty ISO 8601 (także czy dzień istnieje), waluty ISO 4217, język ISO 639-1, typ dokumentu i liczebność list. Błędna odpowiedź → 1 ponowienie → komunikat po polsku.
 - **`fileName` i `pages` ustawia front, nie model.** Model mógłby je zmyślić, a front zna je na pewno.
-- **Modele `gemini-3.5-flash-lite` (główny) i `gemini-3.1-flash-lite` (zapasowy).** Mocniejsze modele Flash odpowiadały w 27–30 s i nie mieściły się w wymaganiu „wynik w < 30 s”. Modele lite dają 3–6 s przy jakości zgodnej z kryteriami na pliku testowym. Przy przeciążeniu (503/429) lub timeoucie Worker robi do 3 prób w budżecie 27 s. Modele zmienia się zmiennymi w `wrangler.jsonc`.
+- **Modele `gemini-3.5-flash-lite` (główny) i `gemini-3.1-flash-lite` (zapasowy).** Mocniejsze modele Flash odpowiadały w 27–30 s i nie mieściły się w wymaganiu „wynik w < 30 s”. Modele lite dają 3–6 s przy jakości zgodnej z kryteriami na pliku testowym. Przy przeciążeniu lub limicie minutowym Worker robi jedną ponowną próbę (patrz *Limity i dostępność dema*). Modele zmienia się zmiennymi w `wrangler.jsonc`.
 
 ### Ochrona przed prompt injection (treść PDF to dane)
 
@@ -119,9 +119,31 @@ cd worker && npm run lint && npm run typecheck && npm test
 - **Frontend:** push na `main` → GitHub Actions (`lint → test → build → deploy-pages`). Pages ustawione na *Source: GitHub Actions*, a `VITE_API_URL` jest zmienną repozytorium.
 - **Worker:** `cd worker && npx wrangler secret put GEMINI_API_KEY && npx wrangler deploy`.
 
+## Limity i dostępność dema
+
+Demo działa na **darmowym tierze Gemini**. Limity dotyczą całego projektu Google, a nie jednej osoby, więc **dzienny limit jest wspólny dla wszystkich odwiedzających**. Może się wyczerpać także bez winy użytkownika. Dzienny limit (RPD) odnawia się **o północy czasu pacyficznego**. Aplikacja przelicza tę godzinę na strefę przeglądarki z uwzględnieniem zmian czasu (`web/src/lib/quota.ts`); w Polsce wychodzi zwykle ok. 09:00, a w marcu, gdy USA zmieniły już czas, a UE jeszcze nie, ok. 08:00.
+
+Przy chwilowym przeciążeniu (503) albo limicie minutowym Worker robi **jedną** automatyczną ponowną próbę. Przerwa wynosi 2 s albo tyle, ile podaje `RetryInfo`, jeśli to najwyżej 5 s. Ponowna próba idzie do modelu zapasowego. Jeśli i ona się nie uda, Worker zwraca stały kod błędu (bez treści dokumentu i bez surowego błędu Gemini), a front pokazuje odpowiedni komunikat:
+
+| Kod | HTTP | Znaczenie | Co widzi użytkownik |
+|---|---|---|---|
+| `UPSTREAM_OVERLOADED` | 503 | Gemini chwilowo przeciążone | „Spróbuj ponownie za kilkanaście sekund” + przycisk |
+| `QUOTA_RATE` | 429 | Limit na minutę (`retryAfterSec`, jeśli znany) | Przycisk aktywny po odliczeniu |
+| `QUOTA_DAILY` | 429 | Dzienny limit darmowego projektu wyczerpany | „Wróć jutro”, lokalna godzina odnowienia, link do README; **bez** przycisku |
+| `RATE_LIMITED` | 429 | Limit Workera: 20 zapytań/min na IP (`Retry-After: 60`) | Przycisk po odliczeniu |
+| `QUOTA_UNKNOWN` | 429 | Limit, którego nie da się jednoznacznie rozpoznać | „Spróbuj za chwilę, a jeśli się powtarza — wróć jutro” |
+
+Rozpoznawanie 429 (`classify429` w `worker/src/handler.ts`):
+- `QuotaFailure.violations[].quotaId` zawierające `PerDay` → `QUOTA_DAILY`;
+- `quotaId` z `PerMinute` lub `PerSecond` → `QUOTA_RATE`;
+- kody z dokumentacji `quota_exceeded` / `rate_limit_exceeded` są traktowane tak samo;
+- wszystko inne → `QUOTA_UNKNOWN`, bez zgadywania.
+
+**Własny klucz:** jeśli demo wyczerpało limit, uruchom aplikację lokalnie z kluczem z własnego projektu AI Studio (sekcja *Uruchomienie lokalne*). Wtedy limit dotyczy tylko Ciebie.
+
 ## Znane ograniczenia
 
-- **Darmowy tier Gemini:** okresowe błędy 503 („high demand”), czasem dla obu modeli naraz. Wtedy użytkownik widzi komunikat i przycisk „Spróbuj ponownie”. Dzienne i minutowe limity zależą od projektu Google. Dane z darmowego tieru Google może wykorzystywać do ulepszania produktów.
+- **Darmowy tier Gemini:** okresowe błędy 503 („high demand”), wspólny limit dzienny (patrz *Limity i dostępność dema*). Dane z darmowego tieru Google może wykorzystywać do ulepszania produktów.
 - **Jakość modelu lite:** szybki, ale słabszy w niuansach. Zdarzyło się nazwanie wynagrodzenia „budżetem” w podsumowaniu (tabela kwot była poprawna). Weryfikator sprawdza liczby, nie ich znaczenie.
 - **Czas odpowiedzi** zależy od obciążenia Gemini. Plik testowy (12 stron, w tym 1 skan): typowo 5–7 s, w gorszych chwilach do ok. 18 s.
 - **OCR:** maks. 5 stron-skanów na plik. Odczyt może zawierać błędy, więc UI zawsze pokazuje ostrzeżenie. Gdy OCR się nie uda, ostrzeżenie mówi wprost, że treść tych stron nie została uwzględniona.

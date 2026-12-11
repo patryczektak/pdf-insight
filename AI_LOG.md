@@ -65,6 +65,36 @@ Adresy ai.google.dev przekierowują (301) na aistudio.google.com.
 | H2 | W jednym przebiegu podsumowanie nazwało 184 500 zł „budżetem”. W umowie budżet to 250 000 zł, a 184 500 zł to wynagrodzenie. Tabela kwot była poprawna. | Nie poprawiono automatycznie, bo weryfikator sprawdza liczby, a nie ich znaczenie. Opisane w README jako koszt szybszego modelu. |
 | H3 | Nie zaobserwowano zmyślonych osób ani organizacji: wszystkie 9 osób i 2 organizacje występują w tekście (sprawdzone skryptem w 3 przebiegach). | — |
 
+## Iteracja: limity, odporność, dostępność (11.12.2026)
+
+**Skąd pomysł:** zlecenie poprawek końcowych od autora. Na demo zdarzały się 503 z Gemini, a jeden ogólny komunikat „przeciążona lub wyczerpano limit” nie mówił, co zrobić ani kiedy wrócić.
+
+**Źródła:** czytane przez podagenta `web-fetch`; ai.google.dev przekierowuje na aistudio.google.com.
+- `docs/api-errors`: opisuje kody `rate_limit_exceeded` (limit minutowy), `quota_exceeded` (dzienny), `too_many_requests` i `service_unavailable` w kopercie `{error:{code,message}}`. Strona dotyczy jednak Interactions API i **nie opisuje** `error.details` (`QuotaFailure`, `RetryInfo`) dla `generateContent`.
+- `docs/rate-limits`: „RPD quotas reset at midnight Pacific time”; limity są liczone per projekt, a nie per klucz.
+
+**Decyzja:** prawdziwego 429 nie wywołano celowo, żeby nie zużywać wspólnego limitu dema. Klasyfikator obsługuje dwa formaty:
+- standardowy format `google.rpc` (`QuotaFailure.violations[].quotaId` z `PerDay`/`PerMinute`, `RetryInfo.retryDelay`, np. „17s”). **Ten format nie jest opisany na przeczytanych stronach.** Przyjęto go jako konwencję Google API, więc to założenie;
+- kody snake_case z dokumentacji.
+
+Wszystko, czego nie da się rozstrzygnąć, daje `QUOTA_UNKNOWN`. Mocki w testach są zbudowane z obu formatów.
+
+**Co AI zrobiło źle / poprawki:**
+- Poprzednia wersja Workera robiła do 3 prób (główny → zapasowy → główny). Zlecenie wymaga jednej ponownej próby bez pętli, więc zostały 2 wywołania i jest to sprawdzane w testach.
+- Wcześniej 429 zwracano do klienta jako 503 `AI_QUOTA`, przez co front nie mógł odróżnić limitu od przeciążenia.
+- Zgłaszany wcześniej brak fokusu po wyborze pliku przez okno dialogowe nie powtórzył się w teście: zarówno po sukcesie, jak i po błędzie fokus trafia na `h2`. Prawdopodobnie poprzedni pomiar był zakłócony przez automatyzację. Panel błędu ma teraz własny region `role="alert"` z treścią komunikatu.
+
+**Weryfikacja:**
+- Vitest:
+  - worker 30 testów: 503 → 1 retry → `UPSTREAM_OVERLOADED`; 429 minutowy z `RetryInfo` ≤ 5 s → retry po tym czasie; > 5 s → bez retry; dzienny → bez retry; nieznany i nie-JSON → `QUOTA_UNKNOWN`; sukces po retry; brak surowego błędu i treści dokumentu w odpowiedzi;
+  - web 86 testów, w tym godzina odnowienia limitu (zima, lato, marcowa luka USA/UE, noc zmiany czasu, okolice północy w LA, inna strefa) i komunikat dla każdego kodu.
+- Przeglądarka (build produkcyjny, odpowiedzi Workera podmienione w `fetch`, wgranie przez `input[type=file]`):
+  - każdy z 5 kodów pokazuje właściwy tytuł i komunikat w `role="alert"`;
+  - `QUOTA_DAILY`: „ok. 09:00 CET”, link do README, bez przycisku;
+  - `QUOTA_RATE` / `RATE_LIMITED`: przycisk nieaktywny z odliczaniem, potem aktywny;
+  - klawiatura: Tab → Enter na „Spróbuj ponownie” → wynik z fokusem na `h2#result-title`;
+  - kontrast komunikatu 16,6:1.
+
 ## Co zweryfikowano ręcznie / na żywo
 
 **Plik testowy na żywym demo** (Claude in Chrome, prawdziwe wgranie pliku, ostatnia wersja):
