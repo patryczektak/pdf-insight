@@ -5,7 +5,7 @@ Aplikacja webowa, która czyta PDF, pisze jego krótkie podsumowanie (3–5 zda�
 **Demo:** https://patryczektak.github.io/pdf-insight/
 **API (Cloudflare Worker):** https://pdf-insight-api.patryk-pdf.workers.dev
 
-![Wynik analizy pliku testowego](docs/screenshot.png)
+![Wynik analizy pliku testowego: czerwony panel o ukrytej wiadomości do AI z tooltipem (strona 4)](docs/screenshot.png)
 
 > **Prywatność:** tekst z pliku (a dla stron-skanów ich obraz) jest wysyłany do zewnętrznego API AI (Google Gemini, darmowy tier). Aplikacja mówi o tym na ekranie startowym. Nie wgrywaj dokumentów, których nie możesz udostępnić. Worker nie zapisuje ani nie loguje treści dokumentów. Historia analiz zostaje wyłącznie w przeglądarce (localStorage).
 
@@ -66,6 +66,8 @@ worker/       Cloudflare Worker: src/handler.ts (routing, CORS, limity, Gemini),
 2. **Ograniczniki z losowym tokenem** generowanym dla każdego żądania. Dokument nie może „zamknąć” bloku danych, bo nie zna tokenu. Wyjście jest ograniczone schematem JSON.
 3. **Detektor fraz (regex)** w przeglądarce i w Workerze. Trafienie dodaje ostrzeżenie „Dokument zawiera ukrytą instrukcję skierowaną do AI — została zignorowana”. Tekst nie jest wycinany.
 4. **Weryfikacja wyniku względem źródła:** podsumowanie twierdzące, że dokument jest „nieważny”, albo kwota nieobecna w tekście (także po OCR) → ostrzeżenie i jedno ponowienie analizy.
+
+**Widok:** gdy detektor znajdzie wiadomość do AI, obok karty wyniku pojawia się czerwony panel „KTOŚ TU JEST NIEGRZECZNY!”. Ikona (i) pokazuje tooltip z numerem strony i treścią wiadomości (tylko w UI, jako tekst). W `warnings` w JSON zapisywany jest wyłącznie krótki fragment (≤ 60 znaków) z numerem strony, bo pobrany JSON może trafić do innego modelu, a pełny cytat mógłby tam zadziałać jako instrukcja.
 
 Testy obejmują dosłowną frazę ze str. 4 pliku testowego i parafrazę bez słów z regexa (`web/src/lib/pipeline.test.ts`). Na żywym demo parafrazę zgłosił sam model (warstwa 1).
 

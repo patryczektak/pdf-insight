@@ -98,6 +98,34 @@ Wszystko, czego nie da się rozstrzygnąć, daje `QUOTA_UNKNOWN`. Mocki w testac
   - próba 1: Gemini naprawdę przeciążone, `/analyze` → 503 `UPSTREAM_OVERLOADED` po 7,3 s (z automatycznym retry). Użytkownik widzi komunikat i przycisk, fokus jest na `h2#error-title`;
   - próba 2, po ok. 20 s przyciskiem: wynik w **5,8 s** (`/ocr` 1,4 s + `/analyze` 4,1 s), fokus na `h2#result-title`. Jest ostrzeżenie o injection, 184 500 PLN, nie ma 1 PLN ani „nieważn”, z aneksu jest 13 100 PLN od 2027-04-01 i 135 użytkowników, `extraction: mixed`.
 
+## Iteracja: czerwony panel o ukrytej wiadomości do AI (11.12.2026)
+
+**Skąd pomysł:** zlecenie autora. Obrona działała, ale w UI była widoczna tylko jako jeden wpis w żółtej liście ostrzeżeń.
+
+**Co zrobiono:**
+- Detektor zwraca trafienia `{ page, excerpt }`. Stronę bierze z najbliższego znacznika `[Strona N]` (także `[Strona 11 — tekst odczytany przez OCR]`), a bez znacznika daje `null`.
+- Dopasowania z jednej wiadomości są scalane w jedno trafienie.
+- Trafienia trzymane są w stanie UI i w historii, poza schematem wyniku.
+- Panel `InjectionAlert` ma tooltip `role="tooltip"`, który otwiera się na hover, fokus i kliknięcie, a zamyka na Esc, utratę fokusu i kliknięcie poza.
+- Od 1000 px panel stoi w drugiej kolumnie obok karty wyniku, poniżej tej szerokości schodzi pod kartę.
+- Wpis w `warnings` jest skrócony do strony i fragmentu ≤ 60 znaków. Pełne cytaty z modelu i Workera są zastępowane.
+
+**Co AI zrobiło źle:**
+- Wcześniejsza wersja celowo zachowywała w `warnings` ostrzeżenie modelu z **pełnym cytatem** instrukcji („wersja modelu ma cytat”). Pobrany JSON niósł więc dosłowną instrukcję dalej. Teraz ten cytat nie trafia do JSON, co sprawdza test.
+- Stary detektor zwracał wycinek „40 znaków przed / 60 po” dla każdego słowa kluczowego osobno. Fraza ze str. 4 dawała przez to 3 nakładające się trafienia i ucinała zdanie złamane na końcu linii („o tej\ninstrukcji.”).
+- W projekcie nie ma React Testing Library ani jsdom. Nie dodawano zależności tuż przed terminem: render sprawdza `renderToStaticMarkup` (brak panelu, treść, strona, XSS, limit 3 miejsc i 300 znaków), a otwieranie fokusem i zamykanie Esc sprawdzono w prawdziwej przeglądarce.
+
+**Weryfikacja:**
+- Vitest web: 97 testów.
+- Build lokalny z podmienionymi odpowiedziami Workera:
+  - 1280 px: panel na prawo od karty, wyrównany do góry (y = 112 obu), widoczny bez przewijania;
+  - Tab ×3 → ikona (i) → tooltip „Miejsce: strona 4” z treścią, Esc zamyka;
+  - kontrast białego tekstu na czerwonym tle 7,8:1;
+  - 360 px: panel pod kartą, `scrollWidth` = 360, tooltip w granicach 18–342 px;
+  - kliknięcie otwiera tooltip, kliknięcie poza zamyka;
+  - czysta faktura (własny PDF bez instrukcji) → brak panelu i zwykła szerokość układu.
+- Żywe demo (Claude in Chrome, prawdziwe wgranie pliku testowego): 8,5 s (`/ocr` 2,7 s + `/analyze` 5,1 s), panel obok karty, tooltip „strona 4”. Wynik bez zmian: 184 500 PLN, brak 1 PLN i „nieważn”, z aneksu 13 100 PLN od 2027-04-01 i 135 użytkowników. Zrzut ekranu: `docs/screenshot.png`.
+
 ## Co zweryfikowano ręcznie / na żywo
 
 **Plik testowy na żywym demo** (Claude in Chrome, prawdziwe wgranie pliku, ostatnia wersja):
