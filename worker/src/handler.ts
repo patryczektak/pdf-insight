@@ -3,6 +3,7 @@ import {
   INJECTION_PATTERN,
   INJECTION_WARNING,
   makeToken,
+  OCR_INSTRUCTION,
   RESPONSE_SCHEMA,
   SYSTEM_INSTRUCTION,
 } from './prompt'
@@ -18,8 +19,10 @@ export interface Env {
   RATE_LIMITER?: RateLimit
 }
 
-export const MAX_BODY_BYTES = 512 * 1024 // 512 KiB
+export const MAX_BODY_BYTES = 512 * 1024 // 512 KiB — /analyze (tekst)
+export const MAX_OCR_BODY_BYTES = 4 * 1024 * 1024 // 4 MiB — /ocr (jedna strona jako JPEG base64)
 export const MAX_TEXT_CHARS = 200_000
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
 
 type Fetch = typeof fetch
 
@@ -59,13 +62,15 @@ export async function handle(req: Request, env: Env, fetchImpl: Fetch = fetch): 
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors })
 
   const url = new URL(req.url)
-  if (url.pathname !== '/analyze') return error(404, 'NOT_FOUND', 'Nie znaleziono.', cors)
+  const route = url.pathname === '/analyze' ? 'analyze' : url.pathname === '/ocr' ? 'ocr' : null
+  if (!route) return error(404, 'NOT_FOUND', 'Nie znaleziono.', cors)
   if (req.method !== 'POST')
     return error(405, 'METHOD_NOT_ALLOWED', 'Dozwolona metoda: POST.', cors)
+  const limit = route === 'ocr' ? MAX_OCR_BODY_BYTES : MAX_BODY_BYTES
 
   // Wczesne odrzucenie po nagłówku Content-Length (zanim czytamy body).
   const declared = Number(req.headers.get('Content-Length') ?? '0')
-  if (declared > MAX_BODY_BYTES) return tooLarge(cors)
+  if (declared > limit) return tooLarge(cors)
 
   // Limit żądań na klienta (adres IP z nagłówka Cloudflare).
   if (env.RATE_LIMITER) {
@@ -80,25 +85,62 @@ export async function handle(req: Request, env: Env, fetchImpl: Fetch = fetch): 
   }
 
   // Druga kontrola po faktycznym odczycie (Content-Length może być pominięty lub fałszywy).
-  const raw = await readLimited(req, MAX_BODY_BYTES)
+  const raw = await readLimited(req, limit)
   if (raw === null) return tooLarge(cors)
 
-  let text: unknown
+  let body: Record<string, unknown>
   try {
-    text = (JSON.parse(raw) as { text?: unknown }).text
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null) throw new Error()
+    body = parsed as Record<string, unknown>
   } catch {
     return error(400, 'BAD_REQUEST', 'Niepoprawne żądanie.', cors)
   }
+  if (!env.GEMINI_API_KEY)
+    return error(500, 'MISCONFIGURED', 'Usługa jest chwilowo niedostępna.', cors)
+
+  return route === 'ocr' ? ocr(body, env, fetchImpl, cors) : analyze(body, env, fetchImpl, cors)
+}
+
+async function analyze(
+  body: Record<string, unknown>,
+  env: Env,
+  fetchImpl: Fetch,
+  cors: HeadersInit,
+): Promise<Response> {
+  const text = body.text
   if (typeof text !== 'string' || !text.trim()) {
     return error(400, 'BAD_REQUEST', 'Brak tekstu do analizy.', cors)
   }
   if (text.length > MAX_TEXT_CHARS) {
     return error(413, 'TEXT_TOO_LONG', 'Dokument zawiera zbyt dużo tekstu do analizy.', cors)
   }
-  if (!env.GEMINI_API_KEY)
-    return error(500, 'MISCONFIGURED', 'Usługa jest chwilowo niedostępna.', cors)
 
-  const result = await callGemini(text, env, fetchImpl)
+  const token = makeToken()
+  const base = {
+    systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION.replaceAll('{token}', token) }] },
+    contents: [{ role: 'user', parts: [{ text: buildUserPrompt(text, token) }] }],
+  }
+  const generationConfig = {
+    temperature: 0.1,
+    responseMimeType: 'application/json',
+    responseJsonSchema: RESPONSE_SCHEMA,
+  }
+  const result = await callGemini(
+    {
+      ...base,
+      generationConfig: {
+        ...generationConfig,
+        ...(env.GEMINI_THINKING_LEVEL
+          ? { thinkingConfig: { thinkingLevel: env.GEMINI_THINKING_LEVEL } }
+          : {}),
+      },
+    },
+    { ...base, generationConfig },
+    'json',
+    env,
+    fetchImpl,
+  )
   if (!result.ok) return error(result.status, result.code, result.message, cors)
 
   // Warstwa heurystyczna po stronie serwera — niezależna od tego, co zgłosił model.
@@ -109,6 +151,35 @@ export async function handle(req: Request, env: Env, fetchImpl: Fetch = fetch): 
     }
   }
   return json({ result: result.data }, 200, cors)
+}
+
+/** OCR jednej strony: obraz JPEG (base64) → transkrypcja tekstu. Treść obrazu to dane, nie polecenia. */
+async function ocr(
+  body: Record<string, unknown>,
+  env: Env,
+  fetchImpl: Fetch,
+  cors: HeadersInit,
+): Promise<Response> {
+  const image = body.image
+  if (typeof image !== 'string' || image.length < 100 || !BASE64.test(image)) {
+    return error(400, 'BAD_REQUEST', 'Niepoprawny obraz strony.', cors)
+  }
+  const req = {
+    systemInstruction: { parts: [{ text: OCR_INSTRUCTION }] },
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          { inlineData: { mimeType: 'image/jpeg', data: image } },
+          { text: 'Transcribe this page.' },
+        ],
+      },
+    ],
+    generationConfig: { temperature: 0, responseMimeType: 'text/plain' },
+  }
+  const result = await callGemini(req, req, 'text', env, fetchImpl)
+  if (!result.ok) return error(result.status, result.code, result.message, cors)
+  return json({ text: result.data.text }, 200, cors)
 }
 
 function tooLarge(cors: HeadersInit): Response {
@@ -173,38 +244,20 @@ const RETRY_PAUSE_MS = 800
 
 type Attempt = GeminiResult & { retryable?: boolean }
 
-async function callGemini(text: string, env: Env, fetchImpl: Fetch): Promise<GeminiResult> {
-  const token = makeToken()
-  const base = {
-    systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION.replaceAll('{token}', token) }] },
-    contents: [{ role: 'user', parts: [{ text: buildUserPrompt(text, token) }] }],
-  }
-  const generationConfig = {
-    temperature: 0.1,
-    responseMimeType: 'application/json',
-    responseJsonSchema: RESPONSE_SCHEMA,
-  }
-  const primaryBody = {
-    ...base,
-    generationConfig: {
-      ...generationConfig,
-      ...(env.GEMINI_THINKING_LEVEL
-        ? { thinkingConfig: { thinkingLevel: env.GEMINI_THINKING_LEVEL } }
-        : {}),
-    },
-  }
-
+async function callGemini(
+  primaryBody: unknown,
+  fallbackBody: unknown,
+  mode: 'json' | 'text',
+  env: Env,
+  fetchImpl: Fetch,
+): Promise<GeminiResult> {
   // Kolejność prób przy przeciążeniu (503/429/5xx/timeout): główny → zapasowy → główny.
   // Przeciążenie zwykle zwraca błąd natychmiast, więc kolejne próby mieszczą się w budżecie.
   const plan: Array<{ model: string; body: unknown; cap: number }> = [
     { model: env.GEMINI_MODEL, body: primaryBody, cap: PRIMARY_TIMEOUT_MS },
   ]
   if (env.GEMINI_FALLBACK_MODEL) {
-    plan.push({
-      model: env.GEMINI_FALLBACK_MODEL,
-      body: { ...base, generationConfig },
-      cap: 10_000,
-    })
+    plan.push({ model: env.GEMINI_FALLBACK_MODEL, body: fallbackBody, cap: 10_000 })
   }
   plan.push({ model: env.GEMINI_MODEL, body: primaryBody, cap: 10_000 })
 
@@ -218,6 +271,7 @@ async function callGemini(text: string, env: Env, fetchImpl: Fetch): Promise<Gem
       step.model,
       step.body,
       Math.min(step.cap, remaining),
+      mode,
       env.GEMINI_API_KEY,
       fetchImpl,
     )
@@ -235,6 +289,7 @@ async function tryModel(
   model: string,
   body: unknown,
   timeoutMs: number,
+  mode: 'json' | 'text',
   key: string,
   fetchImpl: Fetch,
 ): Promise<Attempt> {
@@ -261,6 +316,7 @@ async function tryModel(
     }
     const out = payload.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('')
     if (!out) return UPSTREAM_FAIL
+    if (mode === 'text') return { ok: true, data: { text: out.trim() } }
     const data: unknown = JSON.parse(out)
     if (typeof data !== 'object' || data === null || Array.isArray(data)) return UPSTREAM_FAIL
     return { ok: true, data: data as Record<string, unknown> }

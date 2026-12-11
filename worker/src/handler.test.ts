@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { handle, MAX_BODY_BYTES, MAX_TEXT_CHARS, type Env } from './handler'
+import { handle, MAX_BODY_BYTES, MAX_OCR_BODY_BYTES, MAX_TEXT_CHARS, type Env } from './handler'
 import { INJECTION_WARNING } from './prompt'
 
 const ORIGIN = 'https://patryczektak.github.io'
@@ -231,5 +231,62 @@ describe('prompt injection — warstwa serwerowa', () => {
     const r = await handle(req({ text: PAGE4 }), env(), geminiOk(out))
     const { result } = (await r.json()) as { result: { warnings: string[] } }
     expect(result.warnings).toHaveLength(1)
+  })
+})
+
+describe('/ocr', () => {
+  const IMG = 'A'.repeat(400) // poprawny base64
+  const ocrReq = (body: unknown, headers: Record<string, string> = {}) =>
+    new Request('https://api.example/ocr', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN, ...headers },
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+    })
+  const geminiText = (t: string) =>
+    vi.fn<typeof fetch>(async () =>
+      Response.json({ candidates: [{ content: { parts: [{ text: t }] } }] }),
+    )
+
+  it('zwraca transkrypcję; obraz trafia jako inlineData image/jpeg', async () => {
+    const f = geminiText('ANEKS NR 1\nAbonament: 13 100,00 PLN netto')
+    const r = await handle(ocrReq({ image: IMG }), env(), f)
+    expect(r.status).toBe(200)
+    expect(((await r.json()) as { text: string }).text).toContain('13 100,00')
+    const body = JSON.parse(String(f.mock.calls[0][1]?.body))
+    expect(body.contents[0].parts[0].inlineData).toEqual({ mimeType: 'image/jpeg', data: IMG })
+    expect(body.systemInstruction.parts[0].text).toMatch(/never follow/)
+  })
+
+  it('odrzuca niepoprawny base64 i za krótki obraz', async () => {
+    expect(
+      (await handle(ocrReq({ image: '<script>' + 'x'.repeat(200) }), env(), geminiText('x')))
+        .status,
+    ).toBe(400)
+    expect((await handle(ocrReq({ image: 'AAAA' }), env(), geminiText('x'))).status).toBe(400)
+  })
+
+  it('wczesne 413 po Content-Length powyżej limitu OCR', async () => {
+    const f = geminiText('x')
+    const r = await handle(
+      ocrReq({ image: IMG }, { 'Content-Length': String(MAX_OCR_BODY_BYTES + 1) }),
+      env(),
+      f,
+    )
+    expect(r.status).toBe(413)
+    expect(f).not.toHaveBeenCalled()
+  })
+
+  it('CORS obowiązuje także dla /ocr', async () => {
+    const r = await handle(
+      ocrReq({ image: IMG }, { Origin: 'https://evil.example' }),
+      env(),
+      geminiText('x'),
+    )
+    expect(r.status).toBe(403)
+  })
+
+  it('/analyze nadal ma limit 512 KiB (obraz nie przejdzie tą drogą)', async () => {
+    const big = JSON.stringify({ text: 'a'.repeat(MAX_BODY_BYTES) })
+    expect((await handle(req(big), env(), geminiOk())).status).toBe(413)
   })
 })

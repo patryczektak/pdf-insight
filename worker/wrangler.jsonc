@@ -9,12 +9,12 @@
     "GEMINI_MODEL": "gemini-3.5-flash-lite",
     "GEMINI_FALLBACK_MODEL": "gemini-3.1-flash-lite",
   },
-  // Limit żądań: 10 na 60 s na klienta (Cloudflare Rate Limiting binding).
+  // Limit żądań: 20 na 60 s (analiza + OCR kilku stron) na klienta (Cloudflare Rate Limiting binding).
   "ratelimits": [
     {
       "name": "RATE_LIMITER",
       "namespace_id": "1001",
-      "simple": { "limit": 10, "period": 60 },
+      "simple": { "limit": 20, "period": 60 },
     },
   ],
 }
