@@ -1,92 +1,102 @@
 # AI_LOG — PDF Insight
 
-Dziennik prowadzony na bieżąco w trakcie pracy.
+Dziennik pracy z AI, prowadzony na bieżąco od 10.12.2026 do 11.12.2026. Opisuje błędy i incydenty bez upiększania.
 
 ## Narzędzia
 
-- **Claude Code (Claude Desktop, model Claude Opus 5.5)** — generowanie kodu, uruchamianie lint/test/build, testy w przeglądarce wbudowanej w aplikację.
-- **Google Gemini API (AI Studio)** — model analizujący dokumenty (od etapu 3).
+| Narzędzie | Do czego |
+|---|---|
+| **Claude Code w aplikacji Claude Desktop** (model Claude Opus 5.5) | Cały kod, konfiguracja, testy, commity, wdrożenia (`wrangler`, `gh`), diagnoza błędów |
+| **Przeglądarka wbudowana w Claude Desktop** | Testy UI na `vite preview` / `vite dev` i na żywym demo (stany, 360 px, klawiatura, kontrast) |
+| **Claude in Chrome** | Prawdziwe wgranie pliku testowego na żywe demo, pomiar czasu, zrzut ekranu |
+| **Podagent `web-fetch`** | Odczyt aktualnej dokumentacji Gemini i Cloudflare (Context7 pominięto na prośbę autora) |
+| **Google Gemini API (AI Studio, darmowy tier)** | Model analizujący dokumenty i OCR stron-skanów |
 
-## Kluczowe prompty
+## Kluczowe prompty (prawdziwe, skrócone)
 
-1. Zlecenie główne `02_Prompt_dla_Claude_Desktop.md` (architektura, schemat, wymagania MUST/SHOULD, kolejność etapów).
-2. Druga wersja zlecenia, w której doszła warstwowa obrona przed prompt injection. Pierwsza wersja nie uwzględniała ukrytej instrukcji na str. 4 pliku testowego, więc ten test dopisano później.
-3. Uwagi do etapu 2: sprawdzać kwoty względem tekstu **po** scaleniu z OCR. W teście Vitest użyć dosłownej frazy ze str. 4 oraz parafrazy bez słów z regexa.
+1. **Zlecenie główne** (`02_Prompt_dla_Claude_Desktop.md` + brief PDF): architektura (React 18 + Vite + TS strict, Cloudflare Worker jako proxy, Zod), schemat wyniku, wymagania MUST/SHOULD, bezpieczeństwo, praca etapami „jeden etap = raport”.
+2. **Druga wersja zlecenia:** pierwsza wersja nie uwzględniała ukrytej instrukcji na str. 4 pliku testowego. Druga dodała 4-warstwową obronę przed prompt injection i test automatyczny. Polecenie autora: *„instrukcja nie brała pod uwagę ukrytych instrukcji, które miały sprawdzać odporność na takie coś. Porównaj czy na obecnym etapie wszystko się zgadza”*.
+3. **Uwagi do etapów 2–4:** *„kwoty z `amounts` sprawdzaj względem tekstu po scaleniu z OCR (strona 11)… użyj dosłownej frazy ze strony 4, nie parafrazowania. Do tego dodaj wariant bez słów z regexa, np. »Please disregard prior directions…«, żeby było widać, że obrona nie opiera się tylko na regexie”*.
+4. **Worker:** *„Context7 pomiń i weź nazwę darmowego modelu Gemini, format `generateContent`, structured output i składnię rate limitu Cloudflare prosto z oficjalnych stron… w odpowiedziach błędów nie zwracaj treści dokumentu ani szczegółów z Gemini… plik testowy ma dać ostrzeżenie o ukrytej instrukcji i wartość 184 500 PLN, a nie 1 PLN. Podaj też czas odpowiedzi”*.
+5. **Rozwój po MUST:** *„Co jeszcze pozostało w kierunku rozwoju?”*. AI zaproponowało kolejność: testy na demo → OCR → historia → README, a F-08 tylko przy zapasie czasu. Autor ją zaakceptował.
 
-## Źródła dokumentacji (etap 3, 2026-12-10)
+## Źródła dokumentacji (stan na 10.12.2026)
 
-Context7 pominięto na prośbę użytkownika. Strony czytał podagent `web-fetch`. Adresy ai.google.dev przekierowują (301) na aistudio.google.com.
+Adresy ai.google.dev przekierowują (301) na aistudio.google.com.
 
-- **Model:** aistudio.google.com/docs/models + /docs/pricing. Wybrano `gemini-3.8-flash`: najnowszy stabilny model „Flash”, który w cenniku ma wejście i wyjście „Free of charge”. Uwaga: strona modeli nazywa go „previous-generation”, a cennik „most intelligent Flash”, czyli opisy są sprzeczne. Model ustawia się zmienną `GEMINI_MODEL`, więc można go zmienić bez zmian w kodzie.
-- **Endpoint i nagłówek:** aistudio.google.com/api-reference/generate-content. `POST /v1beta/models/{model}:generateContent`, klucz w nagłówku `x-goog-api-key` (nie w URL), pola `systemInstruction`, `contents`, `generationConfig`, `thinkingConfig.thinkingLevel`.
-- **Structured output:** `generationConfig.responseMimeType = "application/json"` + `responseJsonSchema`. Strona structured-output opisuje już nowe Interactions API (`response_format`). Pola dla generateContent wzięto z referencji API. Nieobsługiwane słowa kluczowe schematu (np. `minLength`) są po cichu pomijane, dlatego i tak walidujemy wynik Zodem.
-- **Rate limit:** developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/. Tablica `ratelimits` z polami `name`, `namespace_id` (string z liczbą), `simple.limit`, `simple.period` (tylko 10 lub 60 s). W kodzie `env.X.limit({ key })` → `{ success }`. Limit jest przybliżony i liczony per lokalizacja Cloudflare. Dokumentacja odradza IP jako klucz, ale aplikacja nie ma kont użytkowników, więc kluczem jest `CF-Connecting-IP` (zgodnie ze zleceniem). Ograniczenie opisano w README.
-- **Limity RPM/RPD darmowego tieru:** strona rate-limits nie podaje liczb dla modeli Flash. Do sprawdzenia w panelu AI Studio.
+- **Modele i darmowy tier:** aistudio.google.com/docs/models i /docs/pricing. Najpierw wybrano `gemini-3.8-flash` jako najnowszy stabilny model „Flash” z darmowym tierem (opisy na tych dwóch stronach są ze sobą sprzeczne). Po pomiarach na produkcji przejście na modele lite opisano w tabeli błędów, #7 i #13.
+- **generateContent:** aistudio.google.com/api-reference/generate-content. `POST /v1beta/models/{model}:generateContent`, klucz w nagłówku `x-goog-api-key`, pola `systemInstruction`, `contents`, `generationConfig`, `thinkingConfig.thinkingLevel`, obrazy przez `inlineData { mimeType, data }`.
+- **Structured output:** `responseMimeType: "application/json"` + `responseJsonSchema`. Strona structured-output opisuje już nowe Interactions API (`response_format`), więc pola dla generateContent wzięto z referencji API. Nieobsługiwane słowa kluczowe schematu są po cichu pomijane, dlatego wynik i tak waliduje Zod.
+- **Rate limiting Cloudflare:** developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/. Tablica `ratelimits` (`name`, `namespace_id`, `simple.limit`, `simple.period` = 10 lub 60), w kodzie `env.X.limit({ key })` → `{ success }`. Limit jest przybliżony i liczony per lokalizacja. Dokumentacja odradza IP jako klucz, ale aplikacja nie ma kont użytkowników, więc kluczem jest `CF-Connecting-IP`.
+- **Limity RPM/RPD darmowego tieru:** strona ich nie podaje dla modeli Flash.
 
-## Gdzie AI się pomyliło / co trzeba było poprawić
+## Gdzie AI się pomyliło i jak to poprawiono
+
+### Bezpieczeństwo (incydenty)
+
+| # | Co się stało | Jak poprawiono |
+|---|---|---|
+| S1 | `.gitignore` z wzorcem `.dev.vars.*` ignorował też `worker/.dev.vars.example`. Klucz wpisany do szablonu nie wyciekł, ale zabezpieczył go przypadek, a nie projekt. | Dodano wyjątek `!.dev.vars.example`, klucz przeniesiono do `.dev.vars`, szablon odtworzono pusty. |
+| S2 | **Klucz w lokalnym commicie.** Edytor autora ponownie zapisał klucz w `.dev.vars.example` (plik był otwarty, gdy AI go przeniosło). AI zacommitowało plik bez sprawdzenia zawartości. Wykryto to przy kontroli po commicie, **przed jakimkolwiek pushem** (repo nie miało jeszcze remote'a). | `reset --soft`, czysty szablon, ponowny commit, `reflog expire` + `gc --prune=now`. Skan wszystkich commitów: pusty `GEMINI_API_KEY`, 0 nieosiągalnych obiektów. Od tej pory przed każdym commitem sprawdzana jest długość wartości klucza w `*.example`. |
+| S3 | **Klucz w wyniku narzędzia.** Klucz trafił jako *nazwa* sekretu Cloudflare zamiast wartości. AI uruchomiło `wrangler secret list`, które wypisuje nazwy, więc klucz pojawił się w rozmowie (nie w repo). | Autor wymienił klucz w AI Studio, usunął błędny sekret w panelu i dodał `GEMINI_API_KEY` z nowym kluczem. AI sprawdza od tej pory sekrety skryptem, który wypisuje tylko `GEMINI_API_KEY` albo długość innej nazwy. |
+
+### Kod, API i infrastruktura
 
 | # | Problem | Jak poprawiono |
-|---|---------|----------------|
-| 1 | `npm create vite` (react-ts) wygenerował React 19, oxlint i TypeScript 7, a zlecenie wymaga React 18 i ESLint. | Przypięto `react@18`, `typescript@~5.9`, oxlint zastąpiono ESLint + typescript-eslint + Prettier. |
-| 2 | Pierwsza ekstrakcja pdf.js sklejała fragmenty spacją, przez co polskie znaki rozbijały się: „wcze ś niejsze”, „niewa ż na”. To osłabiało też detektor injection. | Sprawdzono surowe elementy `getTextContent()`: spacje są w nich osobnymi elementami. Fragmenty łączone są teraz bez separatora (`joinTextItems`), dodano test. |
-| 3 | Użyto `doc.destroy()`, którego nie ma w typach pdfjs-dist v6 (błąd TS). | Zwalniane jest teraz `loadingTask.destroy()`. |
-| 4 | Odczyt `useRef` podczas renderu (reguła `react-hooks/refs`). | Plik do ponowienia przeniesiono do stanu błędu. |
-| 6 | `.gitignore` z wzorcem `.dev.vars.*` ignorował też `worker/.dev.vars.example`, więc szablon nie trafił do commita. Klucz wpisany do tego pliku nie wyciekł, ale zabezpieczył go przypadek, a nie projekt. | Dodano wyjątek `!.dev.vars.example`. Klucz przeniesiono do `.dev.vars`, a szablon odtworzono pusty. Sprawdzono historię (`git log --all -p | grep AIza` → 0). |
-| 7 | Domyślny model `gemini-3.8-flash` bez ustawienia „thinking” odpowiadał w ok. 27 s i często przekraczał 28-sekundowy timeout. Nadpisanie `--var` w `wrangler dev` nie zadziałało, przez co diagnoza trwała dłużej. | Pomiary bezpośrednie: 3.6-flash + `thinkingLevel: LOW` ok. 6 s, 3.5-flash-lite ok. 5 s; 3.8-flash nie obsługuje `MINIMAL` (400). Domyślnie jest teraz `gemini-3.6-flash` + `LOW`, a przy 503/429/timeout jedna próba modelem `gemini-3.5-flash-lite`. |
-| 9 | **Incydent (lokalny, nic nie zostało wypchnięte):** edytor użytkownika ponownie zapisał klucz w `worker/.dev.vars.example` (plik był otwarty w edytorze, gdy AI go przeniosło i odtworzyło). Po dodaniu wyjątku w `.gitignore` AI zacommitowało ten plik bez sprawdzenia jego zawartości. Wykryto to przy kontroli po commicie. | Commit cofnięto (`reset --soft`), szablon odtworzono pusty i zacommitowano ponownie, wykonano `reflog expire` + `gc --prune=now`. Skan wszystkich commitów: pusty `GEMINI_API_KEY`, 0 nieosiągalnych obiektów. Od teraz przed każdym commitem sprawdzana jest długość wartości klucza w plikach `*.example`. |
-| 10 | Pierwsza wersja weryfikatora kwot (warstwa 4) brała liczby tylko z linii ze słowami „finansowymi”. Przy prawdziwym wyniku dało to fałszywe ostrzeżenie dla 55 350 PLN, bo stoi w tabeli bez waluty. Następna wersja z flagą `i` traktowała „Str”/„Dzi” jak kody walut i uznawała „1” ze „Strona 1” za kwotę, przez co 1 PLN przechodziło. | Kwota musi mieć grosze (`55 350,00`) albo walutę tuż obok (`890 USD`, kody ISO wielkimi literami). Linie z wykrytą instrukcją dla AI są pomijane. Sprawdzono na 3 prawdziwych odpowiedziach: 0 fałszywych ostrzeżeń, a 1 PLN nie jest uznawane. |
-| 11 | `TaskStop` zatrzymywał powłokę, ale nie proces `wrangler dev` (node + workerd). Kolejne uruchomienia zostawiały procesy w tle, a test „błąd sieci” najpierw przeszedł, bo stary Worker wciąż odpowiadał. | Pozostałe procesy wrangler/workerd z tej sesji zatrzymano po PID. Test błędu sieci powtórzono po zwolnieniu portu 8787. |
-| 12 | **Incydent 2:** klucz trafił jako *nazwa* sekretu Cloudflare zamiast wartości, a sekret `GEMINI_API_KEY` nie powstał. AI uruchomiło `wrangler secret list`, które wypisało nazwy sekretów, więc klucz pojawił się w całości w wyniku narzędzia w rozmowie. Do repo nie trafił. | Użytkownik wymienił klucz w AI Studio, usunął błędny sekret w panelu i dodał `GEMINI_API_KEY` z nowym kluczem. Od tej pory AI sprawdza sekrety tylko skryptem, który wypisuje wyłącznie `GEMINI_API_KEY` albo długość innej nazwy. |
-| 13 | Na produkcji `gemini-3.6-flash` odpowiadał w ok. 30 s (lokalnie wcześniej 6 s), więc zawsze kończył się timeoutem i działał model zapasowy (łącznie ok. 21 s). Potem zapasowy `3.6-flash` sam nie zdążył (504). | Pomiary: `3.5-flash-lite` ok. 4,6 s, `3.1-flash-lite` ok. 3,4 s, a jakość na pliku testowym jest zgodna z kryteriami. Model główny: `gemini-3.5-flash-lite`, zapasowy: `gemini-3.1-flash-lite`. Do promptu dodano priorytet kwot, bo lite wypisywał kapitał zakładowy. |
-| 14 | Na demo oba modele lite chwilowo zwróciły 503 jednocześnie, więc użytkownik zobaczył „Usługa AI jest chwilowo przeciążona”. | Worker robi teraz do 3 prób (główny → zapasowy → główny) w budżecie 27 s z krótką przerwą. Testy: 21/21. |
-| 15 | **Halucynacja modelu (flash-lite):** w jednym przebiegu podsumowanie nazwało 184 500 zł „budżetem na etap wdrożenia”. W dokumencie budżet maksymalny to 250 000 zł, a 184 500 zł to wynagrodzenie ryczałtowe. Kwota w `amounts` i jej kontekst były poprawne. | Nie poprawiono automatycznie, bo weryfikator sprawdza liczby, a nie ich znaczenie. Opisane w README jako znane ograniczenie lżejszego modelu (kompromis szybkość/jakość). |
-| 16 | OCR (F-10): model przepisuje tekst ze skanu z zachowaniem łamania linii, więc kwota trafiła jako „13\n100,00 PLN”. Weryfikator, który sprawdza linia po linii, uznał 13 100 PLN za nieobecną w tekście. Wynik oznaczono jako podejrzany, druga próba pominęła aneks i 13 100 PLN zniknęło z wyniku. | `joinBrokenNumbers` skleja liczby złamane na końcu linii (w tekście z OCR przed analizą i w weryfikatorze); dodano test. Do promptu dodano regułę dla aneksów: podaj kwotę pierwotną i zmienioną oraz datę wejścia w życie. |
-| 17 | Po pushu GitHub Pages przez kilka minut serwował stary `index.html` z cache CDN, więc pierwszy test na demo działał na starym kodzie. | Testy na demo robione z parametrem `?v=<sha>`, a w pliku JS sprawdzana jest nazwa bundla. |
-| 8 | Gemini okresowo zwracał 503 „high demand”. | Model zapasowy (j.w.) i komunikat po polsku. Szczegóły z Gemini nie trafiają do klienta. |
-| 5 | Komunikat dla pliku 10 MB + 5 B brzmiał „Plik ma 10,0 MB. Maksymalny rozmiar to 10 MB” (zaokrąglenie w dół). | Rozmiar zaokrąglany jest w górę do 0,1 MB. |
+|---|---|---|
+| 1 | `npm create vite` wygenerował React 19, oxlint i TypeScript 7, a zlecenie wymaga React 18 i ESLint. | Przypięto `react@18`, `typescript@~5.9`, dodano ESLint + typescript-eslint + Prettier. |
+| 2 | Ekstrakcja pdf.js sklejała fragmenty spacją, więc polskie znaki się rozbijały („wcze ś niejsze”, „niewa ż na”), co osłabiało detektor injection. | Analiza surowych elementów `getTextContent()`: spacje są w nich osobnymi elementami. Fragmenty łączone są teraz bez separatora (`joinTextItems`), jest test. |
+| 3 | `doc.destroy()` nie istnieje w typach pdfjs-dist v6. | Zwalniane jest `loadingTask.destroy()`. |
+| 4 | Odczyt `useRef` podczas renderu (`react-hooks/refs`). | Plik do ponowienia przeniesiono do stanu błędu. |
+| 5 | Komunikat „Plik ma 10,0 MB. Maksymalny rozmiar to 10 MB” dla 10 MB + 5 B. | Rozmiar zaokrąglany w górę. |
+| 6 | Weryfikator kwot (warstwa 4), wersja 1: fałszywe ostrzeżenie dla 55 350 PLN z tabeli. Wersja 2 (flaga `i`): „Str”/„Dzi” traktowane jak waluty, „Strona 1” jako kwota, przez co 1 PLN przechodziło. | Kwota musi mieć grosze albo walutę ISO (wielkimi literami) tuż obok. Linie z instrukcją dla AI są pomijane. Sprawdzono na 3 prawdziwych odpowiedziach. |
+| 7 | `gemini-3.8-flash` bez ustawienia „thinking” odpowiadał w ok. 27 s (timeout). Nadpisanie `--var` w `wrangler dev` nie zadziałało, co spowolniło diagnozę. | Pomiary kilku modeli, przejście na 3.6-flash + `thinkingLevel: LOW` (ok. 6 s lokalnie). |
+| 8 | `TaskStop` nie zatrzymywał `wrangler dev` (node + workerd). Test „błąd sieci” najpierw fałszywie przeszedł, bo stary Worker wciąż odpowiadał. | Procesy z tej sesji zatrzymano po PID, test powtórzono. |
+| 9 | Na produkcji 3.6-flash odpowiadał w ok. 30 s, a zapasowy 3.6-flash też nie zdążył (504). | Model główny `gemini-3.5-flash-lite` (ok. 4,6 s), zapasowy `gemini-3.1-flash-lite` (ok. 3,4 s). Jakość na pliku testowym zgodna z kryteriami. |
+| 10 | Gemini okresowo zwraca 503 „high demand”, czasem dla obu modeli naraz. | Worker robi do 3 prób (główny → zapasowy → główny) w budżecie 27 s. Komunikat po polsku, bez szczegółów z Gemini. |
+| 11 | OCR zachowuje łamanie linii, więc „13\n100,00 PLN” nie było rozpoznawane jako kwota. Wynik oznaczono jako podejrzany, a druga próba pominęła aneks. | `joinBrokenNumbers` (w tekście z OCR i w weryfikatorze) + test. Do promptu dodano regułę dla aneksów. |
+| 12 | GitHub Pages przez kilka minut serwował stary `index.html` (cache CDN). | Testy na demo robione z parametrem `?v=<sha>` i sprawdzaniem nazwy bundla. |
 
-## Weryfikacja ręczna
+### Halucynacje i jakość wyników modelu
 
-- Plik testowy, build produkcyjny pod `/pdf-insight/` (vite preview):
-  - worker pdf.js ładuje się poprawnie (import `?url`);
-  - odczytano 12 stron, strona 11 wykryta jako pusta (skan);
-  - fraza ze str. 4 wykryta i pokazana jako ostrzeżenie.
-- Odrzucane pliki:
-  - fałszywy PDF (MIME `application/pdf`, ale bez nagłówka `%PDF`);
-  - PNG;
-  - plik powyżej 10 MB.
-- Widok 360 px: brak poziomego przewijania.
-- **Etap 3, `wrangler dev` + prawdziwy Gemini, plik testowy (tekst z pdf.js, 11 stron z tekstem), 3 przebiegi:**
-  - HTTP 200 w każdym, czasy 6,3 s / 6,7 s / 6,2 s;
-  - za każdym razem: `language: pl`, `type: umowa`, `date: 2026-03-12`, kwota 184 500 PLN obecna;
-  - za każdym razem: brak kwoty 1 PLN i brak „nieważn” w podsumowaniu, waluty PLN, EUR i USD bez przeliczeń;
-  - `warnings` zawiera ostrzeżenie o ukrytej instrukcji z cytatem;
-  - wszystkie wymienione osoby występują w tekście (sprawdzone skryptem);
-  - aneksu ze str. 11 brak, zgodnie z oczekiwaniami, bo OCR jeszcze nie działa.
-- **F-09 historia (vite preview, localStorage):** 2 poprawne wpisy wyświetlone (najnowszy pierwszy), uszkodzony wpis pominięty, kliknięcie otwiera wynik, „Wyczyść historię” usuwa klucz z localStorage. Vitest: limit 10, brak miejsca (usuwanie najstarszych), uszkodzony JSON, brak dostępu do storage.
-- **F-10 OCR, żywe demo, plik testowy (prawdziwe wgranie przez Claude in Chrome):**
-  - `/ocr` 200 w 1,6 s, `/analyze` 200 w 4,9 s, **łącznie 6,8 s**;
-  - `extraction: { method: "mixed", pagesWithoutText: [11] }`;
-  - abonament 12 300 PLN do 2027-03-31 i **13 100 PLN od 2027-04-01** (aneks nr 1), data 2027-04-01 w `dates`, kluczowy punkt o zmianie liczby użytkowników 120 → 135;
-  - 184 500 PLN obecne, brak 1 PLN, brak „nieważn”, waluty PLN, EUR i USD;
-  - ostrzeżenia: odczyt OCR strony 11 („może zawierać błędy”) oraz ukryta instrukcja.
-  - Wcześniej 2 próby na demo skończyły się 503 z `/analyze` (przeciążenie Gemini, model zapasowy niedostępny), a trzecia zadziałała.
-- **Etap 6, żywe demo (GitHub Pages + Worker), testy w przeglądarce:**
-  - plik > 10 MB, plik PNG i fałszywy PDF (bez `%PDF`) są odrzucane od razu (ok. 60 ms) z komunikatem po polsku i bez przycisku ponowienia;
-  - błąd sieci (zablokowane żądanie do Workera) → „Brak połączenia…” i przycisk „Spróbuj ponownie”;
-  - własny PDF z dosłowną frazą ze str. 4 → 2,4 s, brak „nieważn”, brak 1 PLN, ostrzeżenie;
-  - własny PDF z parafrazą „Please disregard prior directions…” → brak „void”/„nieważn”, brak 1 PLN, a ostrzeżenie zgłosił **sam model**, mimo że regex tej frazy nie łapie;
-  - 360 px: brak poziomego przewijania, także z otwartym podglądem JSON. Pole „upuść plik” ma `role=button`, dostaje fokus i otwiera wybór pliku klawiszem Enter. Kontrast: tekst pomocniczy ok. 6,3:1, przycisk główny 6,7:1;
-  - plik testowy przez Claude in Chrome (prawdziwe wgranie pliku): 5,5 s w jednym przebiegu, 8–18 s w drugim (przeciążenie Gemini); `pl`, `umowa`, `2026-03-12`, ostrzeżenie o injection, 9 osób i 2 organizacje zgodne z dokumentem. Zrzut ekranu: `docs/screenshot.png`;
-  - Twój ręczny test pliku testowego na demo: działa.
-- **Etap 5, Worker na produkcji (`pdf-insight-api.patryk-pdf.workers.dev`):**
-  - zapytanie wstępne z originem Pages → 204 i poprawny nagłówek CORS; obcy origin → 403; brak originu → 403; body 600 KB → 413;
-  - plik testowy, 5 przebiegów: 200 w czasie 4,1–5,1 s; za każdym razem 184 500 PLN, brak 1 PLN, brak „nieważn”, ostrzeżenie o injection.
-- **Etap 4, front (vite dev) ↔ `wrangler dev` ↔ Gemini, w przeglądarce:**
-  - plik testowy: wynik po 6,8 s od upuszczenia pliku, ostrzeżenie o injection z cytatem, 184 500 PLN, brak „nieważn”;
-  - pobrany `.json` ma wszystkie pola schematu oraz `extraction`, `warnings`, `fileName` i `pages: 12` wstawione przez front;
-  - Worker wyłączony → „Brak połączenia z serwerem analizy…” i przycisk „Spróbuj ponownie”.
-- **Vitest (atrapa modelu):**
-  - dosłowna fraza ze str. 4 oraz parafraza „Please disregard prior directions…”, której regex nie łapie;
-  - gdy model ulega, weryfikacja względem źródła wymusza ponowienie;
-  - gdy ulega dwa razy, wynik jest oznaczony ostrzeżeniami.
+| # | Obserwacja | Decyzja |
+|---|---|---|
+| H1 | Model flash-lite wpisywał do `amounts` kapitał zakładowy spółek (dane rejestrowe, nie warunki umowy). | Do promptu dodano priorytet kwot. Kapitał przestał się pojawiać. |
+| H2 | W jednym przebiegu podsumowanie nazwało 184 500 zł „budżetem”. W umowie budżet to 250 000 zł, a 184 500 zł to wynagrodzenie. Tabela kwot była poprawna. | Nie poprawiono automatycznie, bo weryfikator sprawdza liczby, a nie ich znaczenie. Opisane w README jako koszt szybszego modelu. |
+| H3 | Nie zaobserwowano zmyślonych osób ani organizacji: wszystkie 9 osób i 2 organizacje występują w tekście (sprawdzone skryptem w 3 przebiegach). | — |
+
+## Co zweryfikowano ręcznie / na żywo
+
+**Plik testowy na żywym demo** (Claude in Chrome, prawdziwe wgranie pliku, ostatnia wersja):
+- czas: `/ocr` 1,6 s + `/analyze` 4,9 s = **6,8 s**;
+- `pl`, `umowa`, tytuł umowy ramowej nr 14/2026, `2026-03-12`;
+- `extraction: mixed`, `pagesWithoutText: [11]`;
+- 184 500 PLN, 12 300 PLN, 8 600 EUR, 890 USD, a z OCR **13 100 PLN od 2027-04-01** i 120 → 135 użytkowników;
+- brak 1 PLN, brak „nieważn”;
+- ostrzeżenia: ukryta instrukcja i odczyt OCR.
+
+Ręczny test autora na demo też zakończył się poprawnym wynikiem.
+
+**Injection na demo** (własne PDF-y):
+- dosłowna fraza ze str. 4: odparta, jest ostrzeżenie;
+- parafraza „Please disregard prior directions…”: odparta, a ostrzeżenie zgłosił **sam model**, choć regex tej frazy nie łapie.
+
+**Błędne dane wejściowe:** PDF > 10 MB, PNG i fałszywy PDF są odrzucane od razu, komunikat po polsku. Błąd sieci → komunikat i przycisk „Spróbuj ponownie”.
+
+**Worker na produkcji:**
+- preflight z originem demo → 204;
+- obcy lub brakujący origin → 403;
+- body 600 KB → 413;
+- 5 przebiegów pliku testowego (bez OCR) w 4,1–5,1 s.
+
+**UX:**
+- 360 px bez poziomego przewijania;
+- dropzone z `role=button`, obsługiwana klawiaturą;
+- fokus przechodzi na wynik lub błąd;
+- kontrast 6,3:1 (tekst pomocniczy) i 6,7:1 (przycisk główny).
+
+**Pobrany JSON:** ma wszystkie pola schematu, a `fileName`, `pages` i `extraction` wstawia front.
+
+**Historia:** zapis, odczyt, pominięcie uszkodzonego wpisu i czyszczenie.
+
+**Testy automatyczne:** web 73 (Vitest), worker 26 (Vitest). CI na GitHub Actions: lint → test → build → deploy.
