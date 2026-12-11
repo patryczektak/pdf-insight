@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import type { Analysis } from '../lib/schema'
 
 const TYPE_LABEL: Record<Analysis['document']['type'], string> = {
@@ -29,6 +29,9 @@ function downloadJson(data: Analysis) {
 
 export function ResultsView({ data, onReset }: { data: Analysis; onReset: () => void }) {
   const json = useMemo(() => JSON.stringify(data, null, 2), [data])
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  // Po zakończeniu analizy fokus trafia na tytuł wyniku (czytniki ekranu, klawiatura).
+  useEffect(() => headingRef.current?.focus(), [])
   const { document: doc } = data
   const lang = doc.language
 
@@ -39,7 +42,9 @@ export function ResultsView({ data, onReset }: { data: Analysis; onReset: () => 
           {TYPE_LABEL[doc.type]} · {doc.pages} str. · język: {doc.language}
           {doc.date ? ` · ${doc.date}` : ''}
         </p>
-        <h2 id="result-title">{doc.title ?? doc.fileName}</h2>
+        <h2 id="result-title" ref={headingRef} tabIndex={-1}>
+          {doc.title ?? doc.fileName}
+        </h2>
         <p className="muted">{doc.fileName}</p>
         <div className="actions">
           <button type="button" className="btn btn--primary" onClick={() => downloadJson(data)}>
