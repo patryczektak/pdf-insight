@@ -1,4 +1,4 @@
-import type { AnalyzeFn } from './types'
+import type { AnalyzeFn, OcrFn } from './types'
 
 /** Atrapa API do pracy nad UI bez Workera (VITE_API_URL nieustawione). */
 export const mockAnalyze: AnalyzeFn = async (req, signal) => {
@@ -26,3 +26,5 @@ export const mockAnalyze: AnalyzeFn = async (req, signal) => {
     warnings: [],
   }
 }
+
+export const mockOcr: OcrFn = async () => '[atrapa OCR — brak połączenia z AI]'

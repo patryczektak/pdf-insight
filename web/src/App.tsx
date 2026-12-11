@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { ApiError, analyze, isMockApi } from './api/client'
+import { ApiError, api, isMockApi } from './api/client'
 import { Dropzone } from './components/Dropzone'
 import { ResultsView } from './components/ResultsView'
 import { ErrorPanel, LoadingPanel } from './components/StatusPanels'
@@ -28,7 +28,9 @@ export default function App() {
       setState({ kind: 'loading', label: 'Odczytuję tekst z PDF…' })
       const pdf = await extractPdf(await file.arrayBuffer())
       setState({ kind: 'loading', label: 'Analizuję treść z pomocą AI…' })
-      const data = await analyzeExtracted(pdf, file.name, analyze)
+      const data = await analyzeExtracted(pdf, file.name, api, {
+        onProgress: (label) => setState({ kind: 'loading', label }),
+      })
       setState({ kind: 'done', data })
     } catch (e) {
       const message =
