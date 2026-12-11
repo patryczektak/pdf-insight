@@ -304,3 +304,133 @@ pre {
   opacity: 0.65;
   cursor: not-allowed;
 }
+
+/* Alert o ukrytej wiadomości do AI */
+.results__top {
+  display: grid;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+.results__top > .panel {
+  margin: 0;
+}
+@media (min-width: 1000px) {
+  .app--wide {
+    max-width: 1240px;
+  }
+  .app--wide .results > :not(.results__top) {
+    max-width: 880px;
+  }
+  .results__top--alert {
+    grid-template-columns: minmax(0, 880px) minmax(260px, 1fr);
+    align-items: start;
+  }
+}
+.inj-alert {
+  position: relative;
+  background: #a11a1a;
+  color: #fff;
+  border: 2px solid #5c0b0b;
+  border-radius: 10px;
+  padding: 1rem 1.1rem;
+  min-width: 0;
+  animation: inj-shake 0.7s ease-in-out 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .inj-alert {
+    animation: none;
+  }
+}
+@keyframes inj-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+    box-shadow: 0 0 0 0 rgba(161, 26, 26, 0.6);
+  }
+  20% {
+    transform: translateX(-4px);
+  }
+  40% {
+    transform: translateX(4px);
+    box-shadow: 0 0 0 8px rgba(161, 26, 26, 0);
+  }
+  60% {
+    transform: translateX(-2px);
+  }
+  80% {
+    transform: translateX(2px);
+  }
+}
+.inj-alert__row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+}
+.inj-alert__icon {
+  font-size: 1.4rem;
+  line-height: 1.2;
+}
+.inj-alert__text {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.inj-alert__info {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  background: transparent;
+  color: #fff;
+  font:
+    italic 700 1rem/1 Georgia,
+    serif;
+  cursor: pointer;
+}
+.inj-alert__info:hover,
+.inj-alert__info[aria-expanded='true'] {
+  background: #fff;
+  color: #a11a1a;
+}
+.inj-alert__info:focus-visible {
+  outline: 3px solid #ffd54a;
+  outline-offset: 2px;
+}
+.inj-alert__note {
+  margin: 0.6rem 0 0;
+  font-size: 0.9rem;
+}
+.inj-tip {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% - 0.5rem);
+  left: 0;
+  right: 0;
+  max-width: 90vw;
+  background: #1f2328;
+  color: #fff;
+  border-radius: 8px;
+  padding: 0.75rem 0.9rem;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+  font-size: 0.95rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.inj-tip[hidden] {
+  display: none;
+}
+.inj-tip p,
+.inj-tip ul {
+  margin: 0.35rem 0;
+}
+.inj-tip ul {
+  padding-left: 1.2rem;
+}
+.inj-tip__quote {
+  margin: 0.4rem 0 0;
+  padding-left: 0.6rem;
+  border-left: 3px solid #ff8a80;
+  white-space: pre-wrap;
+}

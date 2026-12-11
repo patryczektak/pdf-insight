@@ -1,5 +1,11 @@
 import type { Api } from '../api/types'
-import { detectInjection, INJECTION_WARNING } from './injection'
+import {
+  detectInjection,
+  injectionWarning,
+  INJECTION_WARNING_PREFIX,
+  truncate,
+  type InjectionHit,
+} from './injection'
 import { buildDocumentText, type ExtractedPdf } from './pdf'
 import { validateAnalysis, type Analysis } from './schema'
 import { joinBrokenNumbers, verifyAgainstSource } from './verify'
@@ -12,6 +18,8 @@ const MAX_ATTEMPTS = 2
 export interface AnalyzeOptions {
   signal?: AbortSignal
   onProgress?: (label: string) => void
+  /** Trafienia detektora ukrytych instrukcji (z numerami stron) — tylko dla UI, poza schematem. */
+  onInjectionHits?: (hits: InjectionHit[]) => void
 }
 
 /**
@@ -63,8 +71,10 @@ export async function analyzeExtracted(
     )
   }
 
+  const hits = detectInjection(text)
+  opts.onInjectionHits?.(hits)
   const localWarnings: string[] = []
-  if (detectInjection(text).length > 0) localWarnings.push(INJECTION_WARNING)
+  if (hits.length > 0) localWarnings.push(injectionWarning(hits))
   if (ocrDone.length > 0) {
     localWarnings.push(
       `Strony bez warstwy tekstowej odczytano przez OCR: ${ocrDone.join(', ')}. Odczyt może zawierać błędy — zweryfikuj dane z tych stron.`,
@@ -91,7 +101,11 @@ export async function analyzeExtracted(
       continue
     }
     const report = verifyAgainstSource(result.data, text)
-    const finalResult = withWarnings(result.data, [...localWarnings, ...report.warnings])
+    const finalResult = withWarnings(
+      result.data,
+      [...localWarnings, ...report.warnings],
+      hits.length > 0,
+    )
     if (!report.suspicious) return finalResult
     suspiciousResult = finalResult
   }
@@ -118,10 +132,23 @@ function enrich(
   }
 }
 
-/** Scala ostrzeżenia lokalne z ostrzeżeniami modelu. Ostrzeżenie o injection tylko raz (wersja modelu ma cytat). */
-function withWarnings(data: Analysis, local: string[]): Analysis {
+/**
+ * Scala ostrzeżenia lokalne z ostrzeżeniami modelu/Workera. Ostrzeżenie o injection występuje raz
+ * i nigdy z pełnym cytatem: przy trafieniu detektora zostaje wersja lokalna (strona + krótki
+ * fragment), a ostrzeżenie zgłoszone tylko przez model (parafraza) jest skracane.
+ */
+function withWarnings(data: Analysis, local: string[], detected: boolean): Analysis {
+  const isInjection = (w: string) => w.startsWith(INJECTION_WARNING_PREFIX)
   const fromModel = data.warnings ?? []
-  const modelReportedInjection = fromModel.some((w) => w.startsWith(INJECTION_WARNING))
-  const ours = local.filter((w) => !(w === INJECTION_WARNING && modelReportedInjection))
-  return { ...data, warnings: [...new Set([...ours, ...fromModel])] }
+  const modelInjection = fromModel.find(isInjection)
+  const rest = fromModel.filter((w) => !isInjection(w))
+  const shortened = !detected && modelInjection ? [shortenModelInjection(modelInjection)] : []
+  return { ...data, warnings: [...new Set([...local, ...shortened, ...rest])] }
+}
+
+function shortenModelInjection(w: string): string {
+  const quote = /[„"“]([^”"]+)[”"]?/.exec(w)?.[1]
+  return quote
+    ? `${INJECTION_WARNING_PREFIX} („${truncate(quote, 60)}”) — została zignorowana.`
+    : `${INJECTION_WARNING_PREFIX} — została zignorowana.`
 }

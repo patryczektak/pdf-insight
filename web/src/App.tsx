@@ -7,6 +7,7 @@ import { ErrorPanel, LoadingPanel } from './components/StatusPanels'
 import { validatePdfFile } from './lib/fileValidation'
 import { errorView, type ErrorView } from './lib/errorView'
 import { addToHistory, clearHistory, loadHistory, type HistoryEntry } from './lib/history'
+import type { InjectionHit } from './lib/injection'
 import { extractPdf } from './lib/pdf'
 import { AnalysisError, analyzeExtracted } from './lib/pipeline'
 import type { Analysis } from './lib/schema'
@@ -15,7 +16,7 @@ type State =
   | { kind: 'idle' }
   | { kind: 'loading'; label: string }
   | { kind: 'error'; view: ErrorView; retryFile: File | null }
-  | { kind: 'done'; data: Analysis }
+  | { kind: 'done'; data: Analysis; hits: InjectionHit[] }
 
 export default function App() {
   const [state, setState] = useState<State>({ kind: 'idle' })
@@ -36,11 +37,13 @@ export default function App() {
       setState({ kind: 'loading', label: 'Odczytuję tekst z PDF…' })
       const pdf = await extractPdf(await file.arrayBuffer())
       setState({ kind: 'loading', label: 'Analizuję treść z pomocą AI…' })
+      let hits: InjectionHit[] = []
       const data = await analyzeExtracted(pdf, file.name, api, {
         onProgress: (label) => setState({ kind: 'loading', label }),
+        onInjectionHits: (h) => (hits = h),
       })
-      setState({ kind: 'done', data })
-      setHistory(addToHistory(data))
+      setState({ kind: 'done', data, hits })
+      setHistory(addToHistory(data, undefined, undefined, hits))
     } catch (e) {
       const message =
         e instanceof AnalysisError || e instanceof ApiError
@@ -63,7 +66,7 @@ export default function App() {
   const reset = () => setState({ kind: 'idle' })
 
   return (
-    <div className="app">
+    <div className={state.kind === 'done' && state.hits.length > 0 ? 'app app--wide' : 'app'}>
       <header className="app__header">
         <h1>PDF Insight</h1>
         <p className="muted">Wgraj PDF — otrzymasz krótkie podsumowanie i dane w formacie JSON.</p>
@@ -84,7 +87,7 @@ export default function App() {
             </p>
             <HistoryList
               entries={history}
-              onOpen={(e) => setState({ kind: 'done', data: e.data })}
+              onOpen={(e) => setState({ kind: 'done', data: e.data, hits: e.injectionHits ?? [] })}
               onClear={() => {
                 clearHistory()
                 setHistory([])
@@ -101,7 +104,9 @@ export default function App() {
             onReset={reset}
           />
         )}
-        {state.kind === 'done' && <ResultsView data={state.data} onReset={reset} />}
+        {state.kind === 'done' && (
+          <ResultsView data={state.data} injectionHits={state.hits} onReset={reset} />
+        )}
       </main>
     </div>
   )

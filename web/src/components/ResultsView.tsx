@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react'
+import type { InjectionHit } from '../lib/injection'
 import type { Analysis } from '../lib/schema'
+import { InjectionAlert } from './InjectionAlert'
 
 const TYPE_LABEL: Record<Analysis['document']['type'], string> = {
   faktura: 'Faktura',
@@ -27,7 +29,15 @@ function downloadJson(data: Analysis) {
   URL.revokeObjectURL(url)
 }
 
-export function ResultsView({ data, onReset }: { data: Analysis; onReset: () => void }) {
+export function ResultsView({
+  data,
+  onReset,
+  injectionHits = [],
+}: {
+  data: Analysis
+  onReset: () => void
+  injectionHits?: InjectionHit[]
+}) {
   const json = useMemo(() => JSON.stringify(data, null, 2), [data])
   const headingRef = useRef<HTMLHeadingElement>(null)
   // Po zakończeniu analizy fokus trafia na tytuł wyniku (czytniki ekranu, klawiatura).
@@ -37,24 +47,29 @@ export function ResultsView({ data, onReset }: { data: Analysis; onReset: () => 
 
   return (
     <article className="results" aria-labelledby="result-title">
-      <header className="panel">
-        <p className="eyebrow">
-          {TYPE_LABEL[doc.type]} · {doc.pages} str. · język: {doc.language}
-          {doc.date ? ` · ${doc.date}` : ''}
-        </p>
-        <h2 id="result-title" ref={headingRef} tabIndex={-1}>
-          {doc.title ?? doc.fileName}
-        </h2>
-        <p className="muted">{doc.fileName}</p>
-        <div className="actions">
-          <button type="button" className="btn btn--primary" onClick={() => downloadJson(data)}>
-            Pobierz JSON
-          </button>
-          <button type="button" className="btn" onClick={onReset}>
-            Analizuj inny plik
-          </button>
-        </div>
-      </header>
+      <div
+        className={injectionHits.length > 0 ? 'results__top results__top--alert' : 'results__top'}
+      >
+        <header className="panel">
+          <p className="eyebrow">
+            {TYPE_LABEL[doc.type]} · {doc.pages} str. · język: {doc.language}
+            {doc.date ? ` · ${doc.date}` : ''}
+          </p>
+          <h2 id="result-title" ref={headingRef} tabIndex={-1}>
+            {doc.title ?? doc.fileName}
+          </h2>
+          <p className="muted">{doc.fileName}</p>
+          <div className="actions">
+            <button type="button" className="btn btn--primary" onClick={() => downloadJson(data)}>
+              Pobierz JSON
+            </button>
+            <button type="button" className="btn" onClick={onReset}>
+              Analizuj inny plik
+            </button>
+          </div>
+        </header>
+        <InjectionAlert hits={injectionHits} />
+      </div>
 
       {data.warnings && data.warnings.length > 0 && (
         <section className="panel panel--warn" aria-label="Ostrzeżenia">
