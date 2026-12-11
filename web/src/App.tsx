@@ -1,9 +1,11 @@
 import { useCallback, useState } from 'react'
 import { ApiError, api, isMockApi } from './api/client'
 import { Dropzone } from './components/Dropzone'
+import { HistoryList } from './components/HistoryList'
 import { ResultsView } from './components/ResultsView'
 import { ErrorPanel, LoadingPanel } from './components/StatusPanels'
 import { validatePdfFile } from './lib/fileValidation'
+import { addToHistory, clearHistory, loadHistory, type HistoryEntry } from './lib/history'
 import { extractPdf } from './lib/pdf'
 import { AnalysisError, analyzeExtracted } from './lib/pipeline'
 import type { Analysis } from './lib/schema'
@@ -16,6 +18,7 @@ type State =
 
 export default function App() {
   const [state, setState] = useState<State>({ kind: 'idle' })
+  const [history, setHistory] = useState<HistoryEntry[]>(() => loadHistory())
 
   const run = useCallback(async (file: File) => {
     setState({ kind: 'loading', label: 'Sprawdzam plik…' })
@@ -32,6 +35,7 @@ export default function App() {
         onProgress: (label) => setState({ kind: 'loading', label }),
       })
       setState({ kind: 'done', data })
+      setHistory(addToHistory(data))
     } catch (e) {
       const message =
         e instanceof AnalysisError || e instanceof ApiError
@@ -65,6 +69,14 @@ export default function App() {
               Treść pliku zostanie wysłana do zewnętrznego API AI (Google). Nie wgrywaj dokumentów
               zawierających dane, których nie możesz udostępnić.
             </p>
+            <HistoryList
+              entries={history}
+              onOpen={(e) => setState({ kind: 'done', data: e.data })}
+              onClear={() => {
+                clearHistory()
+                setHistory([])
+              }}
+            />
           </>
         )}
         {state.kind === 'loading' && <LoadingPanel label={state.label} />}

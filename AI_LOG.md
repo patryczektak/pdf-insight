@@ -63,6 +63,7 @@ Context7 pominięto na prośbę użytkownika. Strony czytał podagent `web-fetch
   - `warnings` zawiera ostrzeżenie o ukrytej instrukcji z cytatem;
   - wszystkie wymienione osoby występują w tekście (sprawdzone skryptem);
   - aneksu ze str. 11 brak, zgodnie z oczekiwaniami, bo OCR jeszcze nie działa.
+- **F-09 historia (vite preview, localStorage):** 2 poprawne wpisy wyświetlone (najnowszy pierwszy), uszkodzony wpis pominięty, kliknięcie otwiera wynik, „Wyczyść historię” usuwa klucz z localStorage. Vitest: limit 10, brak miejsca (usuwanie najstarszych), uszkodzony JSON, brak dostępu do storage.
 - **F-10 OCR, żywe demo, plik testowy (prawdziwe wgranie przez Claude in Chrome):**
   - `/ocr` 200 w 1,6 s, `/analyze` 200 w 4,9 s, **łącznie 6,8 s**;
   - `extraction: { method: "mixed", pagesWithoutText: [11] }`;
