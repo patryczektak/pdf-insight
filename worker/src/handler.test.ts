@@ -171,6 +171,28 @@ describe('Gemini', () => {
     expect(String(f.mock.calls[1][0])).toContain('/models/lite:generateContent')
   })
 
+  it('oba modele przeciążone → trzecia próba modelem głównym', async () => {
+    let n = 0
+    const f = vi.fn<typeof fetch>(async () => {
+      n++
+      if (n < 3) return new Response('overloaded', { status: 503 })
+      return Response.json({
+        candidates: [{ content: { parts: [{ text: JSON.stringify(modelOutput) }] } }],
+      })
+    })
+    const r = await handle(req({ text: 'x' }), env({ GEMINI_FALLBACK_MODEL: 'lite' }), f)
+    expect(r.status).toBe(200)
+    expect(f).toHaveBeenCalledTimes(3)
+    expect(String(f.mock.calls[2][0])).toContain('/models/gemini-test:generateContent')
+  })
+
+  it('stałe przeciążenie → 503 po maks. 3 próbach', async () => {
+    const f = vi.fn<typeof fetch>(async () => new Response('overloaded', { status: 503 }))
+    const r = await handle(req({ text: 'x' }), env({ GEMINI_FALLBACK_MODEL: 'lite' }), f)
+    expect(r.status).toBe(503)
+    expect(f).toHaveBeenCalledTimes(3)
+  })
+
   it('błąd 400 (np. zły klucz) nie uruchamia modelu zapasowego', async () => {
     const f = vi.fn<typeof fetch>(async () => new Response('bad', { status: 400 }))
     await handle(req({ text: 'x' }), env({ GEMINI_FALLBACK_MODEL: 'lite' }), f)

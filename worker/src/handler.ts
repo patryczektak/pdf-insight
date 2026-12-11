@@ -165,9 +165,11 @@ const QUOTA_FAIL = {
   message: 'Usługa AI jest chwilowo przeciążona lub wyczerpano darmowy limit. Spróbuj za minutę.',
 } as const
 
-/** Budżet czasu: model główny + zapasowy muszą zmieścić się w < 30 s widzianych przez użytkownika. */
+/** Budżet czasu całej analizy po stronie Workera — użytkownik ma zobaczyć wynik w < 30 s. */
+const TOTAL_BUDGET_MS = 27_000
 const PRIMARY_TIMEOUT_MS = 17_000
-const FALLBACK_TIMEOUT_MS = 10_000
+const MIN_ATTEMPT_MS = 4_000
+const RETRY_PAUSE_MS = 800
 
 type Attempt = GeminiResult & { retryable?: boolean }
 
@@ -182,33 +184,46 @@ async function callGemini(text: string, env: Env, fetchImpl: Fetch): Promise<Gem
     responseMimeType: 'application/json',
     responseJsonSchema: RESPONSE_SCHEMA,
   }
-
-  const primary = await tryModel(
-    env.GEMINI_MODEL,
-    {
-      ...base,
-      generationConfig: {
-        ...generationConfig,
-        ...(env.GEMINI_THINKING_LEVEL
-          ? { thinkingConfig: { thinkingLevel: env.GEMINI_THINKING_LEVEL } }
-          : {}),
-      },
+  const primaryBody = {
+    ...base,
+    generationConfig: {
+      ...generationConfig,
+      ...(env.GEMINI_THINKING_LEVEL
+        ? { thinkingConfig: { thinkingLevel: env.GEMINI_THINKING_LEVEL } }
+        : {}),
     },
-    PRIMARY_TIMEOUT_MS,
-    env.GEMINI_API_KEY,
-    fetchImpl,
-  )
-  if (primary.ok || !primary.retryable || !env.GEMINI_FALLBACK_MODEL) return strip(primary)
+  }
 
-  // Przeciążenie / timeout modelu głównego → jedna próba lżejszym modelem.
-  const fallback = await tryModel(
-    env.GEMINI_FALLBACK_MODEL,
-    { ...base, generationConfig },
-    FALLBACK_TIMEOUT_MS,
-    env.GEMINI_API_KEY,
-    fetchImpl,
-  )
-  return strip(fallback)
+  // Kolejność prób przy przeciążeniu (503/429/5xx/timeout): główny → zapasowy → główny.
+  // Przeciążenie zwykle zwraca błąd natychmiast, więc kolejne próby mieszczą się w budżecie.
+  const plan: Array<{ model: string; body: unknown; cap: number }> = [
+    { model: env.GEMINI_MODEL, body: primaryBody, cap: PRIMARY_TIMEOUT_MS },
+  ]
+  if (env.GEMINI_FALLBACK_MODEL) {
+    plan.push({
+      model: env.GEMINI_FALLBACK_MODEL,
+      body: { ...base, generationConfig },
+      cap: 10_000,
+    })
+  }
+  plan.push({ model: env.GEMINI_MODEL, body: primaryBody, cap: 10_000 })
+
+  const deadline = Date.now() + TOTAL_BUDGET_MS
+  let last: Attempt = TIMEOUT_FAIL
+  for (const [i, step] of plan.entries()) {
+    const remaining = deadline - Date.now()
+    if (remaining < MIN_ATTEMPT_MS) break
+    if (i > 0) await new Promise((r) => setTimeout(r, RETRY_PAUSE_MS))
+    last = await tryModel(
+      step.model,
+      step.body,
+      Math.min(step.cap, remaining),
+      env.GEMINI_API_KEY,
+      fetchImpl,
+    )
+    if (last.ok || !last.retryable) break
+  }
+  return strip(last)
 }
 
 function strip(a: Attempt): GeminiResult {
