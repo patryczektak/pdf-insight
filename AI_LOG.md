@@ -94,6 +94,9 @@ Wszystko, czego nie da się rozstrzygnąć, daje `QUOTA_UNKNOWN`. Mocki w testac
   - `QUOTA_RATE` / `RATE_LIMITED`: przycisk nieaktywny z odliczaniem, potem aktywny;
   - klawiatura: Tab → Enter na „Spróbuj ponownie” → wynik z fokusem na `h2#result-title`;
   - kontrast komunikatu 16,6:1.
+- Żywe demo (Claude in Chrome, prawdziwe wgranie pliku testowego, 2 analizy):
+  - próba 1: Gemini naprawdę przeciążone, `/analyze` → 503 `UPSTREAM_OVERLOADED` po 7,3 s (z automatycznym retry). Użytkownik widzi komunikat i przycisk, fokus jest na `h2#error-title`;
+  - próba 2, po ok. 20 s przyciskiem: wynik w **5,8 s** (`/ocr` 1,4 s + `/analyze` 4,1 s), fokus na `h2#result-title`. Jest ostrzeżenie o injection, 184 500 PLN, nie ma 1 PLN ani „nieważn”, z aneksu jest 13 100 PLN od 2027-04-01 i 135 użytkowników, `extraction: mixed`.
 
 ## Co zweryfikowano ręcznie / na żywo
 
