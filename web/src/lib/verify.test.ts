@@ -20,6 +20,9 @@ describe('sourceAmounts', () => {
   it('liczby z linii z ukrytą instrukcją nie uwiarygadniają kwoty', () => {
     expect(sourceAmounts(PAGE4_INJECTION).has(1)).toBe(false)
   })
+  it('kwota złamana na końcu linii przez OCR („13\\n100,00 PLN”)', () => {
+    expect(sourceAmounts('w wysokości 13\n100,00 PLN netto').has(13100)).toBe(true)
+  })
   it('uwzględnia tekst doklejony z OCR (aneks)', () => {
     expect(
       sourceAmounts(`${CONTRACT_TEXT}\n[Strona 11 — OCR]\nabonament 13 100,00 PLN netto`).has(

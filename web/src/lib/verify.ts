@@ -20,13 +20,18 @@ function parseNumber(s: string): number {
   return Number(compact)
 }
 
+/** Skleja liczby złamane na końcu linii (częste w OCR): „13\n100,00 PLN” → „13 100,00 PLN”. */
+export function joinBrokenNumbers(text: string): string {
+  return text.replace(/(\d)[ \t]*\n[ \t]*(\d{3}(?:[.,]\d{1,2})?)(?!\d)/g, '$1 $2')
+}
+
 /**
  * Zbiór kwot obecnych w źródle: liczby z groszami lub z walutą obok.
  * Linie wykryte jako prompt injection są pomijane — liczby z nich nie mogą „uwiarygodnić” kwoty.
  */
 export function sourceAmounts(sourceText: string): Set<number> {
   const out = new Set<number>()
-  for (const line of sourceText.split('\n')) {
+  for (const line of joinBrokenNumbers(sourceText).split('\n')) {
     INJECTION_PATTERN.lastIndex = 0
     if (INJECTION_PATTERN.test(line)) continue
     for (const m of line.matchAll(MONEY_LIKE)) {

@@ -2,7 +2,7 @@ import type { Api } from '../api/types'
 import { detectInjection, INJECTION_WARNING } from './injection'
 import { buildDocumentText, type ExtractedPdf } from './pdf'
 import { validateAnalysis, type Analysis } from './schema'
-import { verifyAgainstSource } from './verify'
+import { joinBrokenNumbers, verifyAgainstSource } from './verify'
 
 export class AnalysisError extends Error {}
 
@@ -29,7 +29,7 @@ async function runOcr(pdf: ExtractedPdf, api: Api, opts: AnalyzeOptions) {
     results.forEach((r, i) => {
       const page = pdf.scans[i].page
       if (r.status === 'fulfilled' && r.value.trim().length > 0) {
-        pageTexts[page - 1] = r.value.trim()
+        pageTexts[page - 1] = joinBrokenNumbers(r.value.trim())
         ocrDone.push(page)
       }
     })
