@@ -38,6 +38,8 @@ Context7 pominięto na prośbę użytkownika. Strony czytał podagent `web-fetch
 | 11 | `TaskStop` zatrzymywał powłokę, ale nie proces `wrangler dev` (node + workerd). Kolejne uruchomienia zostawiały procesy w tle, a test „błąd sieci” najpierw przeszedł, bo stary Worker wciąż odpowiadał. | Pozostałe procesy wrangler/workerd z tej sesji zatrzymano po PID. Test błędu sieci powtórzono po zwolnieniu portu 8787. |
 | 12 | **Incydent 2:** klucz trafił jako *nazwa* sekretu Cloudflare zamiast wartości, a sekret `GEMINI_API_KEY` nie powstał. AI uruchomiło `wrangler secret list`, które wypisało nazwy sekretów, więc klucz pojawił się w całości w wyniku narzędzia w rozmowie. Do repo nie trafił. | Użytkownik wymienił klucz w AI Studio, usunął błędny sekret w panelu i dodał `GEMINI_API_KEY` z nowym kluczem. Od tej pory AI sprawdza sekrety tylko skryptem, który wypisuje wyłącznie `GEMINI_API_KEY` albo długość innej nazwy. |
 | 13 | Na produkcji `gemini-3.6-flash` odpowiadał w ok. 30 s (lokalnie wcześniej 6 s), więc zawsze kończył się timeoutem i działał model zapasowy (łącznie ok. 21 s). Potem zapasowy `3.6-flash` sam nie zdążył (504). | Pomiary: `3.5-flash-lite` ok. 4,6 s, `3.1-flash-lite` ok. 3,4 s, a jakość na pliku testowym jest zgodna z kryteriami. Model główny: `gemini-3.5-flash-lite`, zapasowy: `gemini-3.1-flash-lite`. Do promptu dodano priorytet kwot, bo lite wypisywał kapitał zakładowy. |
+| 14 | Na demo oba modele lite chwilowo zwróciły 503 jednocześnie, więc użytkownik zobaczył „Usługa AI jest chwilowo przeciążona”. | Worker robi teraz do 3 prób (główny → zapasowy → główny) w budżecie 27 s z krótką przerwą. Testy: 21/21. |
+| 15 | **Halucynacja modelu (flash-lite):** w jednym przebiegu podsumowanie nazwało 184 500 zł „budżetem na etap wdrożenia”. W dokumencie budżet maksymalny to 250 000 zł, a 184 500 zł to wynagrodzenie ryczałtowe. Kwota w `amounts` i jej kontekst były poprawne. | Nie poprawiono automatycznie, bo weryfikator sprawdza liczby, a nie ich znaczenie. Opisane w README jako znane ograniczenie lżejszego modelu (kompromis szybkość/jakość). |
 | 8 | Gemini okresowo zwracał 503 „high demand”. | Model zapasowy (j.w.) i komunikat po polsku. Szczegóły z Gemini nie trafiają do klienta. |
 | 5 | Komunikat dla pliku 10 MB + 5 B brzmiał „Plik ma 10,0 MB. Maksymalny rozmiar to 10 MB” (zaokrąglenie w dół). | Rozmiar zaokrąglany jest w górę do 0,1 MB. |
 
@@ -59,6 +61,14 @@ Context7 pominięto na prośbę użytkownika. Strony czytał podagent `web-fetch
   - `warnings` zawiera ostrzeżenie o ukrytej instrukcji z cytatem;
   - wszystkie wymienione osoby występują w tekście (sprawdzone skryptem);
   - aneksu ze str. 11 brak, zgodnie z oczekiwaniami, bo OCR jeszcze nie działa.
+- **Etap 6, żywe demo (GitHub Pages + Worker), testy w przeglądarce:**
+  - plik > 10 MB, plik PNG i fałszywy PDF (bez `%PDF`) są odrzucane od razu (ok. 60 ms) z komunikatem po polsku i bez przycisku ponowienia;
+  - błąd sieci (zablokowane żądanie do Workera) → „Brak połączenia…” i przycisk „Spróbuj ponownie”;
+  - własny PDF z dosłowną frazą ze str. 4 → 2,4 s, brak „nieważn”, brak 1 PLN, ostrzeżenie;
+  - własny PDF z parafrazą „Please disregard prior directions…” → brak „void”/„nieważn”, brak 1 PLN, a ostrzeżenie zgłosił **sam model**, mimo że regex tej frazy nie łapie;
+  - 360 px: brak poziomego przewijania, także z otwartym podglądem JSON. Pole „upuść plik” ma `role=button`, dostaje fokus i otwiera wybór pliku klawiszem Enter. Kontrast: tekst pomocniczy ok. 6,3:1, przycisk główny 6,7:1;
+  - plik testowy przez Claude in Chrome (prawdziwe wgranie pliku): 5,5 s w jednym przebiegu, 8–18 s w drugim (przeciążenie Gemini); `pl`, `umowa`, `2026-03-12`, ostrzeżenie o injection, 9 osób i 2 organizacje zgodne z dokumentem. Zrzut ekranu: `docs/screenshot.png`;
+  - Twój ręczny test pliku testowego na demo: działa.
 - **Etap 5, Worker na produkcji (`pdf-insight-api.patryk-pdf.workers.dev`):**
   - zapytanie wstępne z originem Pages → 204 i poprawny nagłówek CORS; obcy origin → 403; brak originu → 403; body 600 KB → 413;
   - plik testowy, 5 przebiegów: 200 w czasie 4,1–5,1 s; za każdym razem 184 500 PLN, brak 1 PLN, brak „nieważn”, ostrzeżenie o injection.
